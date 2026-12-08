@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.5] - 2026-12-08T13:08:31-05:00
+
+- Run Movie to GIF in a slim Debian container with local caption recognition, a read-only video mount, and persistent exports.
+
 ## [0.0.4] - 2026-12-08T13:03:06-05:00
 
 - Collapse each section in Clip settings. Caption style is first and open by default.

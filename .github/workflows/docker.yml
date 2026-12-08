@@ -1,0 +1,109 @@
+name: Docker smoke test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/docker.yml
+      - .dockerignore
+      - Dockerfile
+      - compose.yaml
+      - media.py
+      - movie2gif.py
+      - web/**
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      COMPOSE_PROJECT_NAME: movie2gif-smoke
+      MOVIE2GIF_MEDIA_DIR: ${{ runner.temp }}/movie2gif-media
+    steps:
+      - name: Check out the tested commit
+        run: |
+          git init -q
+          git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Build and run the container with synthetic captions
+        run: |
+          mkdir -p "$MOVIE2GIF_MEDIA_DIR"
+          printf '1\n00:00:00,300 --> 00:00:01,800\nReady for the demo.\n' > "$MOVIE2GIF_MEDIA_DIR/smoke.srt"
+          docker compose build --pull
+          image="$(docker compose config --images)"
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --mount "type=bind,source=$MOVIE2GIF_MEDIA_DIR,target=/fixtures" -w /fixtures \
+            --entrypoint /opt/seconv/seconv "$image" smoke.srt bluraysup \
+            --resolution:640x360 "--font-name:Liberation Sans" --output-filename:smoke.sup
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$MOVIE2GIF_MEDIA_DIR,target=/fixtures" -w /fixtures \
+            --entrypoint ffmpeg "$image" -v error -f lavfi -i 'testsrc2=size=640x360:duration=2.5' \
+            -i smoke.srt -i smoke.sup -map 0:v -map 1:s -map 2:s \
+            -c:v libx264 -c:s:0 srt -c:s:1 copy smoke.mkv
+          docker compose up -d --no-build
+          docker compose exec -T movie2gif sh -ec 'test "$(id -u)" = 10001; test ! -w /app; test ! -w /media; test -w /data'
+      - name: Check text import, GIF and MP4 exports, and bitmap OCR
+        run: |
+          python3 - <<'PY'
+          import json
+          import time
+          from urllib.error import URLError
+          from urllib.request import Request, urlopen
+
+          base = "http://127.0.0.1:8765"
+          source = "/media/smoke.mkv"
+
+          def api(path, body=None):
+              payload = json.dumps(body).encode() if body is not None else None
+              request = Request(base + path, data=payload, headers={"Content-Type": "application/json"})
+              with urlopen(request, timeout=5) as response:
+                  return json.load(response)
+
+          for _ in range(40):
+              try:
+                  state = api("/api/state")
+                  break
+              except URLError:
+                  time.sleep(.5)
+          else:
+              raise AssertionError("The container did not start.")
+          assert "Liberation Sans" in state["fonts"] and state["tools"]["latin_ocr"]
+
+          def complete(route, body):
+              job = api(route, body)["job"]
+              for _ in range(120):
+                  state = api("/api/jobs/" + job)
+                  if state["state"] == "done":
+                      return state["result"]
+                  assert state["state"] != "error", state["message"]
+                  time.sleep(.25)
+              raise AssertionError("The job timed out.")
+
+          tracks = api("/api/probe", {"path": source})["tracks"]
+          text = next(track for track in tracks if track["codec"] == "subrip")
+          bitmap = next(track for track in tracks if track["bitmap"])
+          video = complete("/api/import", {"path": source, "track": text["index"]})
+          caption = api("/api/search?q=Ready")[0]
+          for extension in ("gif", "mp4"):
+              result = complete("/api/render", {
+                  "video_id": video["video_id"], "captions": [caption["id"]],
+                  "font": "Liberation Sans", "size": 34, "position": "bottom",
+                  "format": extension, "profile": "mms",
+              })
+              with urlopen(base + result["url"], timeout=5) as response:
+                  prefix = response.read(12)
+              assert prefix.startswith(b"GIF") if extension == "gif" else prefix[4:8] == b"ftyp", prefix
+              assert result["bytes"] <= 300_000
+          ocr = complete("/api/import", {"path": source, "track": bitmap["index"]})
+          assert ocr["cue_count"] == 1
+          print("Text captions, capped GIF and MP4, and image-caption OCR passed.")
+          PY
+      - name: Collect logs and stop the test container
+        if: always()
+        run: |
+          docker compose logs || true
+          docker compose down -v

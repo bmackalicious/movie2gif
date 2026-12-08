@@ -22,7 +22,8 @@ import media
 
 
 STATIC = media.ROOT / "web"
-DATA = media.ROOT / ".movie2gif"
+DATA = Path(os.environ.get("MOVIE2GIF_DATA_DIR", media.ROOT / ".movie2gif"))
+EXPORTS = Path(os.environ.get("MOVIE2GIF_EXPORT_DIR", media.ROOT / "exports"))
 CHANGELOG = media.ROOT / "CHANGELOG.md"
 RELEASE_HEADING = re.compile(r"## \[(\d+\.\d+\.\d+)\] - (\S+)")
 SCHEMA = """
@@ -210,7 +211,7 @@ class MovieApp:
         self.jobs = Jobs()
         self.previews = folder / "previews"
         self.scratch = folder / "work"
-        self.exports = media.ROOT / "exports"
+        self.exports = EXPORTS
         for path in (self.previews, self.scratch, self.exports):
             path.mkdir(parents=True, exist_ok=True)
 
@@ -435,10 +436,12 @@ class LocalHandler(BaseHTTPRequestHandler):
 
 def main():
     parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--bind", choices=["127.0.0.1", "0.0.0.0"], default="127.0.0.1",
+                        help="Listen on loopback by default, or all container interfaces for Docker")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true", help="Open the app in the default browser")
     settings = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", settings.port), LocalHandler) as server:
+    with ThreadingHTTPServer((settings.bind, settings.port), LocalHandler) as server:
         server.app = MovieApp(DATA)
         url = f"http://127.0.0.1:{server.server_port}"
         print(f"Movie to GIF is running at {url}", flush=True)

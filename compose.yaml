@@ -1,0 +1,25 @@
+services:
+  movie2gif:
+    build: .
+    image: movie2gif:local
+    init: true
+    ports:
+      - "127.0.0.1:8765:8765"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev
+    volumes:
+      - type: bind
+        source: ${MOVIE2GIF_MEDIA_DIR:?Set MOVIE2GIF_MEDIA_DIR to your videos directory}
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
+      - movie2gif-data:/data
+
+volumes:
+  movie2gif-data:

@@ -1,0 +1,12 @@
+*
+!.dockerignore
+!Dockerfile
+!CHANGELOG.md
+!LICENSE
+!media.py
+!movie2gif.py
+!web/
+web/*
+!web/app.js
+!web/index.html
+!web/styles.css

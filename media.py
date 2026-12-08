@@ -15,7 +15,10 @@ ROOT = Path(__file__).resolve().parent
 TOOLS = ROOT / ".tools"
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".mts", ".m2ts", ".ts", ".wmv", ".mpg", ".mpeg"}
 BITMAP_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
-FONTS = ("Arial", "Segoe UI", "Verdana", "Georgia", "Trebuchet MS", "Courier New")
+FONTS = (
+    ("Arial", "Segoe UI", "Verdana", "Georgia", "Trebuchet MS", "Courier New")
+    if os.name == "nt" else ("Liberation Sans", "Liberation Serif", "Liberation Mono")
+)
 ALIGNMENT = {"top": 8, "middle": 5, "bottom": 2}
 ASPECT_RATIOS = {"source": None, "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1, "9:16": 9 / 16}
 MONTAGE_FPS = 30
@@ -104,6 +107,9 @@ def source_path(value):
         raise MediaError("Enter the full path to a supported video file, such as MKV or MP4.")
     try:
         path = path.resolve(strict=True)
+        media_root = os.environ.get("MOVIE2GIF_MEDIA_ROOT")
+        if media_root and not path.is_relative_to(Path(media_root).resolve()):
+            raise MediaError("Choose a video under the configured media directory.")
         if not path.is_file():
             raise OSError
         with path.open("rb") as source:
@@ -366,7 +372,9 @@ def frame_crop(path, picture, ranges, geometry, options, progress):
 
 
 def scale_filter(edge):
-    return f"scale='max(2,trunc(iw*sar*min(1,{edge}/max(iw*sar,ih))/2)*2)':-2:reset_sar=1:flags=lanczos"
+    width = f"max(2,trunc(iw*sar*min(1,{edge}/max(iw*sar,ih))/2)*2)"
+    height = f"max(2,min({edge // 2 * 2},round(ow*ih/(iw*sar)/2)*2))"
+    return f"scale='{width}':'{height}':flags=lanczos,setsar=1"
 
 
 def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress):

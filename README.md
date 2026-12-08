@@ -4,6 +4,22 @@ Movie to GIF is a local Windows browser app that uses a video's closed captions 
 
 ## Start the app
 
+### Docker
+
+Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For example, in PowerShell:
+
+    $env:MOVIE2GIF_MEDIA_DIR = 'C:\Videos'
+    docker compose build --pull --no-cache
+    docker compose up -d
+
+Open [Movie to GIF](http://127.0.0.1:8765/), then add a video using its container path, such as /media/movie.mkv. On Linux or macOS, set the variable with export MOVIE2GIF_MEDIA_DIR=/path/to/videos before running the same Compose commands.
+
+The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compose runs it as a non-root user with a read-only root filesystem, mounts videos read-only, and publishes the app on loopback. The movie2gif-data volume keeps the library, previews, and exports between container restarts. Download finished clips through the app. Rebuild with the same build command to pick up updates to the base image and Debian packages.
+
+The image includes local OCR for supported Latin-script image captions. For other image captions, an extended image needs Tesseract and the relevant language pack. Embedded text captions work directly.
+
+### Windows without Docker
+
 Use Python 3.11 or later on 64-bit Windows. In PowerShell, run these commands from the project folder. Run the setup command once on a new checkout.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
