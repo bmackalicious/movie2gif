@@ -138,16 +138,24 @@ class Library:
             count = db.execute("SELECT COUNT(*) FROM captions WHERE video_id=?", (video_id,)).fetchone()[0]
         return {"offset": offset, "count": count, "captions": [dict(row) for row in rows]}
 
-    def selection(self, video_id, ids):
+    def selection(self, video_id, ids, include_neighbors=False):
+        selected_ids = json.dumps(ids)
         with self.connection() as db:
+            db.execute("BEGIN")
             video = db.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
             rows = db.execute("""
                 SELECT c.fragments FROM captions c JOIN json_each(?) a ON c.id=a.value
                 WHERE c.video_id=? ORDER BY c.start, c.id
-            """, (json.dumps(ids), video_id)).fetchall()
+            """, (selected_ids, video_id)).fetchall()
+            neighbors = db.execute("""
+                SELECT fragments FROM captions WHERE video_id=?
+                AND id NOT IN (SELECT value FROM json_each(?))
+            """, (video_id, selected_ids)).fetchall() if include_neighbors else []
         if not video or len(rows) != len(ids):
             raise media.MediaError("Some selected captions are no longer available. Reopen this video and select them again.")
-        return dict(video), [cue for row in rows for cue in json.loads(row["fragments"])]
+        captions = [cue for row in rows for cue in json.loads(row["fragments"])]
+        excluded = [cue for row in neighbors for cue in json.loads(row["fragments"])]
+        return dict(video), captions, excluded
 
 
 class Jobs:
@@ -241,7 +249,20 @@ class MovieApp:
         video_id = body.get("video_id")
         if type(video_id) is not int or not isinstance(ids, list) or not ids or len(ids) > 10000 or any(type(item) is not int for item in ids):
             raise media.MediaError("Select at least one caption from the open video.")
-        video, captions = self.library.selection(video_id, sorted(set(ids)))
+        padding = body.get("padding", 0)
+        if type(padding) not in (int, float) or not 0 <= padding < 1e12:
+            raise media.MediaError("Enter a nonnegative number of seconds for padding.")
+        padding_ms = round(padding * 1000)
+        cut_mode = body.get("cut_mode", "continuous")
+        if cut_mode not in ("continuous", "selected"):
+            raise media.MediaError("Choose continuous footage or selected moments.")
+        aspect = body.get("aspect", "source")
+        if not isinstance(aspect, str) or aspect not in media.ASPECT_RATIOS:
+            raise media.MediaError("Choose one of the listed aspect ratios.")
+        remove_bars = body.get("remove_bars") is True
+        selected_ids = sorted(set(ids))
+        video, captions, excluded = self.library.selection(video_id, selected_ids, include_neighbors=padding_ms > 0)
+        ranges = media.clip_ranges(captions, excluded, padding_ms, cut_mode, round(video["duration"] * 1000))
         preview = body.get("preview") is True
         extension = "mp4" if preview else body.get("format")
         if extension not in ("mp4", "gif"):
@@ -253,7 +274,8 @@ class MovieApp:
         if font not in media.FONTS or type(size) is not int or not 14 <= size <= 72 or not isinstance(position, str) or position not in media.ALIGNMENT:
             raise media.MediaError("Choose a font, size from 14 to 72, and caption placement.")
         style = {"font": font, "size": size, "position": position}
-        options = {"format": extension, "cap": round(limit * 1000) if limit else None, "preview": preview}
+        options = {"format": extension, "cap": round(limit * 1000) if limit else None, "preview": preview,
+                   "ranges": ranges, "aspect": aspect, "remove_bars": remove_bars}
         path = media.source_path(video["path"])
         assert_same_file(path, video)
 
@@ -266,7 +288,8 @@ class MovieApp:
             data = media.render_clip(path, video["picture"], captions, style, options, folder / name, progress)
             return data | {"url": f"/files/{group}/{name}", "filename": name, "format": extension}
 
-        key = ("render", video_id, tuple(sorted(set(ids))), font, size, position, extension, limit, preview)
+        key = ("render", video_id, tuple(selected_ids), tuple(ranges), font, size, position,
+               aspect, remove_bars, extension, limit, preview)
         return self.jobs.start(key, render)
 
 

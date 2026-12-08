@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.0.2] - 2026-12-08T12:30:40-05:00
+
+- Choose whether to keep the footage between selected captions or join only the selected moments.
+- Pad clip segments by fractional seconds, stopping at nearby unselected captions.
+- Remove detected black bars or crop to a widescreen, standard, square, or portrait frame.
+
 ## [0.0.1] - 2026-12-08T12:21:42-05:00
 
 - Search captions across a local video library, including image-based captions converted to text.

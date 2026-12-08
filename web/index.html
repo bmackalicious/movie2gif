@@ -36,9 +36,9 @@
     <section class="editor" aria-label="Clip editor">
       <div class="editor-heading">
         <div><p class="kicker">CLIP EDITOR</p><h1 id="movie-title">Make a clip</h1><p id="movie-meta" class="subline">Add a video to start selecting captions.</p></div>
-        <span id="range" class="time-chip" hidden></span>
+        <span id="range" class="time-chip" title="First and last selected caption times in the source video" hidden></span>
       </div>
-      <div class="viewer">
+      <div class="viewer" id="viewer">
         <div id="viewer-placeholder" class="viewer-placeholder">
           <div class="play-marker" aria-hidden="true"></div>
           <p id="viewer-text">Clip preview</p>
@@ -66,6 +66,16 @@
     <aside class="sidebar settings" aria-label="Caption and export settings">
       <div class="panel-heading"><div><h2>Clip settings</h2><p>Style and export</p></div><span class="small-icon" aria-hidden="true">☷</span></div>
       <fieldset>
+        <legend>Footage</legend>
+        <div class="segmented" role="group" aria-label="Clip mode">
+          <label><input type="radio" name="cut-mode" id="continuous-mode" checked disabled><span>Continuous</span></label>
+          <label><input type="radio" name="cut-mode" id="selected-mode" disabled><span>Selected only</span></label>
+        </div>
+        <label for="padding">Padding</label>
+        <div class="input-unit"><input id="padding" type="number" min="0" step="0.001" value="0" required aria-describedby="padding-note"><span>sec</span></div>
+        <p id="padding-note" class="field-note">Before and after each segment, up to the nearest unselected caption.</p>
+      </fieldset>
+      <fieldset>
         <legend>Caption style</legend>
         <label for="font">Font</label>
         <select id="font"><option>Arial</option></select>
@@ -73,6 +83,19 @@
         <div class="input-unit"><input id="size" type="number" min="14" max="72" step="1" value="34"><span>px</span></div>
         <label for="position">Placement</label>
         <select id="position"><option value="top">Top</option><option value="middle">Middle</option><option value="bottom" selected>Bottom</option></select>
+      </fieldset>
+      <fieldset>
+        <legend>Video framing</legend>
+        <label class="check-row"><input id="remove-bars" type="checkbox"> Remove black bars</label>
+        <label for="aspect">Aspect ratio</label>
+        <select id="aspect">
+          <option value="source">Keep framing</option>
+          <option value="16:9">16:9 widescreen</option>
+          <option value="4:3">4:3 standard</option>
+          <option value="1:1">1:1 square</option>
+          <option value="9:16">9:16 portrait</option>
+        </select>
+        <p class="field-note">Changing the aspect ratio crops from the center.</p>
       </fieldset>
       <fieldset class="export-fields">
         <legend>Export</legend>

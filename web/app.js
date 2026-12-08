@@ -1,7 +1,8 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const fields = Object.fromEntries(["search", "font", "size", "position", "mms", "limit", "path", "track"].map((id) => [id, $(id)]));
+const fields = Object.fromEntries(["search", "font", "size", "position", "continuous-mode", "selected-mode", "padding", "remove-bars",
+  "aspect", "mms", "limit", "path", "track"].map((id) => [id, $(id)]));
 const state = {
   videos: [], sample: null, current: null, selected: new Map(), captions: [],
   offset: 0, count: 0, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
@@ -56,6 +57,7 @@ function showSourceFrame() {
   const player = $("player");
   player.pause();
   player.hidden = true;
+  $("viewer").classList.remove("has-preview");
   if (player.hasAttribute("src")) {
     player.removeAttribute("src");
     player.load();
@@ -235,6 +237,10 @@ function updateActions() {
   $("preview").disabled = locked;
   $("export").disabled = locked;
   $("clear-selection").disabled = !state.selected.size;
+  const hasMultiple = state.selected.size >= 2;
+  fields["continuous-mode"].disabled = !hasMultiple;
+  fields["selected-mode"].disabled = !hasMultiple;
+  if (!hasMultiple) fields["continuous-mode"].checked = true;
   $("export").textContent = "Export " + format().toUpperCase() + " ↗";
   $("mms-field").hidden = !fields.mms.checked;
 }
@@ -259,7 +265,8 @@ function changeSelection() {
 
 async function renderClip(preview) {
   if (!state.current || !state.selected.size || state.rendering) return;
-  if (!fields.size.reportValidity() || (!preview && fields.mms.checked && !fields.limit.reportValidity())) return;
+  if (!fields.size.reportValidity() || !fields.padding.reportValidity()
+      || (!preview && fields.mms.checked && !fields.limit.reportValidity())) return;
   const revision = state.revision;
   state.rendering = true;
   updateActions();
@@ -269,10 +276,16 @@ async function renderClip(preview) {
     const body = {
       video_id: state.current.id, captions: [...state.selected.keys()],
       font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
+      cut_mode: fields["selected-mode"].checked ? "selected" : "continuous",
+      padding: Number(fields.padding.value), remove_bars: fields["remove-bars"].checked,
+      aspect: fields.aspect.value,
       format: format(), limit_kb: fields.mms.checked ? Number(fields.limit.value) : null, preview,
     };
     const { job } = await api("/api/render", body);
     const result = await waitForJob(job, (text) => message("render-status", text));
+    const duration = result.seconds.toFixed(2).replace(/\.?0+$/, "") + " s";
+    const cuts = result.segments > 1 ? " · " + result.segments + " segments" : "";
+    const framing = body.remove_bars && !result.bars_removed ? " · No black bars detected" : "";
     if (preview) {
       if (revision !== state.revision) {
         message("render-status", "The selection changed. Preview again to see the current clip.");
@@ -282,12 +295,13 @@ async function renderClip(preview) {
       $("viewer-placeholder").hidden = true;
       $("viewer-status").hidden = true;
       $("player").src = result.url;
+      $("viewer").classList.add("has-preview");
       $("player").hidden = false;
       $("player").play().catch(() => {});
-      message("render-status", "Preview ready.");
+      message("render-status", "Preview ready · " + duration + cuts + framing);
     } else {
       const size = result.bytes >= 1000000 ? (result.bytes / 1000000).toFixed(2) + " MB" : (result.bytes / 1000).toFixed(1) + " KB";
-      message("render-status", "Saved to exports · " + size);
+      message("render-status", "Saved to exports · " + size + " · " + duration + cuts + framing);
       const download = $("download");
       download.href = result.url;
       download.download = result.filename;
@@ -389,7 +403,9 @@ $("clear-selection").addEventListener("click", () => {
   renderTimeline();
   changeSelection();
 });
-for (const control of [fields.font, fields.size, fields.position]) control.addEventListener("change", changeSelection);
+for (const id of ["font", "size", "position", "continuous-mode", "selected-mode", "padding", "remove-bars", "aspect"]) {
+  fields[id].addEventListener("change", changeSelection);
+}
 for (const control of [...document.querySelectorAll('input[name="format"]'), fields.mms]) control.addEventListener("change", updateActions);
 $("preview").addEventListener("click", () => renderClip(true));
 $("export").addEventListener("click", () => renderClip(false));

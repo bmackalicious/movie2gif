@@ -1,5 +1,6 @@
 """Read timed subtitles and render local clips with FFmpeg and SeConv."""
 
+from bisect import bisect_left, bisect_right
 import json
 import math
 import os
@@ -16,6 +17,8 @@ VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".mts", ".m
 BITMAP_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 FONTS = ("Arial", "Segoe UI", "Verdana", "Georgia", "Trebuchet MS", "Courier New")
 ALIGNMENT = {"top": 8, "middle": 5, "bottom": 2}
+ASPECT_RATIOS = {"source": None, "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1, "9:16": 9 / 16}
+MONTAGE_FPS = 30
 TIMING = re.compile(r"(?m)^[ \t]*(\d+:\d{2}:\d{2}[,.]\d{3})[ \t]+-->[ \t]+(\d+:\d{2}:\d{2}[,.]\d{3})[^\n]*\n")
 SUBTITLE_TAG = re.compile(r"</?(?:b|i|u|s|font)(?:\s[^>]*)?>|{\\[^}]*}", re.IGNORECASE)
 
@@ -197,9 +200,9 @@ def ass_time(ms):
     return f"{hours}:{minutes:02d}:{seconds:02d}.{centiseconds:02d}"
 
 
-def make_ass(captions, start, font, size, position):
+def make_ass(captions, font, size, position, display_ratio=16 / 9):
     lines = [
-        "[Script Info]", "ScriptType: v4.00+", "PlayResX: 960", "PlayResY: 540",
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {round(540 * display_ratio)}", "PlayResY: 540",
         "WrapStyle: 0", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Caption,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00202020,&H72000000,-1,0,0,0,100,100,0,0,1,2.4,0.8,{ALIGNMENT[position]},32,32,24,1",
@@ -209,41 +212,221 @@ def make_ass(captions, start, font, size, position):
         # Subtitle content is plain text. Do not let source captions inject ASS overrides.
         filtered = caption["text"].translate(str.maketrans({"{": "｛", "}": "｝", "\\": "＼"}))
         filtered = filtered.replace("\n", r"\N")
-        relative_start = ass_time(caption["start"] - start)
-        relative_end = ass_time(caption["end"] - start)
+        relative_start = ass_time(caption["start"])
+        relative_end = ass_time(caption["end"])
         lines.append(f"Dialogue: 0,{relative_start},{relative_end},Caption,,0,0,0,,{filtered}")
     return "\n".join(lines) + "\n"
 
 
+def merge_ranges(ranges):
+    merged = []
+    for start, end in sorted(ranges):
+        if start >= end:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def clip_ranges(captions, excluded, padding_ms, cut_mode, duration_ms):
+    selected = merge_ranges((cue["start"], cue["end"]) for cue in captions)
+    if not selected:
+        return []
+    if cut_mode == "continuous":
+        selected = [(selected[0][0], selected[-1][1])]
+    blockers = merge_ranges((cue["start"], cue["end"]) for cue in excluded)
+    blocker_starts = [start for start, _ in blockers]
+    blocker_ends = [end for _, end in blockers]
+    ranges = []
+    for start, end in selected:
+        left, right = max(0, start - padding_ms), end + padding_ms
+        previous = bisect_left(blocker_starts, start) - 1
+        following = bisect_right(blocker_ends, end)
+        if previous >= 0:
+            left = max(left, min(start, blocker_ends[previous]))
+        if following < len(blockers):
+            right = min(right, max(end, blocker_starts[following]))
+        if duration_ms:
+            right = min(right, duration_ms)
+        ranges.append((left, right))
+    return merge_ranges(ranges)
+
+
+def window_input(path, start, end):
+    return ["-ss", f"{start / 1000:.6f}", "-t", f"{(end - start) / 1000:.6f}",
+            "-protocol_whitelist", "file,crypto,data", "-i", path]
+
+
+def render_source(path, picture):
+    metadata = json.loads(run("ffprobe", [
+        "-v", "error", "-protocol_whitelist", "file,crypto,data",
+        "-show_entries", "stream=index,codec_type,width,height,sample_aspect_ratio:stream_side_data=rotation",
+        "-of", "json", path,
+    ], timeout=75))
+    streams = metadata.get("streams", [])
+    stream = next((item for item in streams if item["index"] == picture), None)
+    if not stream or not stream.get("width") or not stream.get("height"):
+        raise MediaError("The video frame dimensions could not be read.")
+    width, height = stream["width"], stream["height"]
+    parts = stream.get("sample_aspect_ratio", "").split(":")
+    sar = int(parts[0]) / int(parts[1]) if len(parts) == 2 and all(part.isdigit() and int(part) for part in parts) else 1
+    rotation = next((side["rotation"] for side in stream.get("side_data_list", []) if "rotation" in side), 0)
+    if rotation % 180 == 90:
+        width, height, sar = height, width, 1 / sar
+    return width, height, sar, any(item["codec_type"] == "audio" for item in streams)
+
+
+def detect_borders(path, picture, ranges, width, height):
+    total = sum(end - start for start, end in ranges)
+    windows = set()
+    for fraction in (0.18, 0.5, 0.82):
+        offset = total * fraction
+        for start, end in ranges:
+            if offset <= end - start:
+                length = min(900, end - start)
+                position = round(max(start, min(start + offset - length / 2, end - length)))
+                windows.add((position, position + length))
+                break
+            offset -= end - start
+    margins = []
+    for start, end in sorted(windows):
+        values = run("ffmpeg", [
+            "-hide_banner", "-loglevel", "error", "-nostdin", *window_input(path, start, end),
+            "-map", f"0:{picture}", "-an",
+            "-vf", "cropdetect=limit=0.094:round=2:skip=0,metadata=mode=print:file=-",
+            "-f", "null", "-",
+        ], timeout=60)
+        candidates = re.findall(
+            r"lavfi\.cropdetect\.w=(\d+)\s+lavfi\.cropdetect\.h=(\d+)\s+"
+            r"lavfi\.cropdetect\.x=(\d+)\s+lavfi\.cropdetect\.y=(\d+)", values,
+        )
+        for detected_w, detected_h, x, y in (map(int, item) for item in candidates[-1:]):
+            # Ignore near-black frames and keep the picture area seen in every usable sample.
+            if detected_w < width * 0.55 or detected_h < height * 0.55:
+                continue
+            margins.append((min(x, width - x - detected_w), min(y, height - y - detected_h)))
+    x = max(0, min((margin[0] for margin in margins), default=0)) // 2 * 2
+    y = max(0, min((margin[1] for margin in margins), default=0)) // 2 * 2
+    return (width - 2 * x, height - 2 * y, x, y) if max(x, y) >= 4 else None
+
+
+def frame_crop(path, picture, ranges, geometry, options, progress):
+    width, height, sar, _ = geometry
+    box = None
+    if options.get("remove_bars"):
+        progress("Checking the selected footage for black bars…")
+        box = detect_borders(path, picture, ranges, width, height)
+    filters = []
+    if box:
+        width, height, x, y = box
+        filters.append(f"crop={width}:{height}:{x}:{y}")
+    ratio = ASPECT_RATIOS[options.get("aspect", "source")]
+    if ratio:
+        target_width = max(2, int(min(width, height * ratio / sar)) // 2 * 2)
+        target_height = max(2, int(min(height, width * sar / ratio)) // 2 * 2)
+        if (target_width, target_height) != (width, height):
+            filters.append(f"crop={target_width}:{target_height}")
+        width, height = target_width, target_height
+    return filters, width * sar / height, bool(box)
+
+
+def scale_filter(edge):
+    return f"scale='max(2,trunc(iw*sar*min(1,{edge}/max(iw*sar,ih))/2)*2)':-2:reset_sar=1:flags=lanczos"
+
+
+def montage_input(path, picture, ranges, crop, audio, directory, progress):
+    playlist = ["ffconcat version 1.0"]
+    lengths = []
+    for index, (start, end) in enumerate(ranges, 1):
+        progress(f"Preparing caption segment {index} of {len(ranges)}…")
+        frames = max(1, round((end - start) * MONTAGE_FPS / 1000))
+        duration = frames / MONTAGE_FPS
+        filename = f"segment-{index}.mkv"
+        filters = [*crop, scale_filter(960), f"fps={MONTAGE_FPS}", "tpad=stop_mode=clone:stop_duration=0.05"]
+        arguments = [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            *window_input(path, start, end), "-map", f"0:{picture}",
+            "-vf", ",".join(filters), "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-preset", "ultrafast", "-crf", "17", "-threads", "4", "-filter_threads", "2",
+            "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
+        ]
+        if audio:
+            arguments += ["-map", "0:a:0", "-af", "apad", "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000"]
+        else:
+            arguments.append("-an")
+        run("ffmpeg", [*arguments, filename], cwd=directory)
+        playlist.extend((f"file {filename}", f"duration {duration:.6f}"))
+        lengths.append(duration * 1000)
+    (directory / "montage.ffconcat").write_text("\n".join(playlist) + "\n", encoding="ascii")
+    return ["-f", "concat", "-safe", "1", "-i", "montage.ffconcat"], lengths
+
+
+def rebase_captions(captions, ranges, lengths):
+    starts = [start for start, _ in ranges]
+    offsets = []
+    elapsed = 0
+    for length in lengths:
+        offsets.append(elapsed)
+        elapsed += length
+    rebased = []
+    for cue in captions:
+        index = bisect_right(starts, cue["start"]) - 1
+        if index < 0:
+            continue
+        start, end = ranges[index]
+        if cue["start"] >= end:
+            continue
+        relative_start = cue["start"] - start
+        relative_end = min(lengths[index], min(cue["end"], end) - start)
+        if relative_start < relative_end:
+            shift = offsets[index]
+            rebased.append(cue | {"start": shift + relative_start, "end": shift + relative_end})
+    return rebased
+
+
 def render_clip(path, picture, captions, style, options, output, progress):
-    start = min(caption["start"] for caption in captions)
-    end = max(caption["end"] for caption in captions)
-    duration = (end - start) / 1000
+    ranges = options.get("ranges")
+    if ranges is None:
+        ranges = clip_ranges(captions, (), 0, "continuous", 0)
+    if not ranges:
+        raise MediaError("The selected captions are outside the video.")
+    geometry = render_source(path, picture)
+    crop, display_ratio, found_bars = frame_crop(path, picture, ranges, geometry, options, progress)
     extension = options["format"]
     cap = options["cap"]
     profiles = [(960, 20 if extension == "gif" else 30)]
     if cap:
-        profiles = [(480, 12), (384, 10), (320, 8), (256, 6), (192, 5)] if extension == "gif" else [
+        profiles = [(480, 12), (384, 10), (320, 8), (256, 6), (192, 5), (160, 5), (128, 4)] if extension == "gif" else [
             (640, 24), (480, 18), (384, 15), (320, 12), (256, 10), (192, 8),
         ]
     if options["preview"]:
         profiles = [(640, 24)]
     with TemporaryDirectory(prefix="clip-", dir=output.parent) as temporary:
         directory = Path(temporary)
-        (directory / "caption.ass").write_text(make_ass(captions, start, **style), encoding="utf-8")
+        if len(ranges) > 1:
+            source, lengths = montage_input(path, picture, ranges, crop, geometry[3] and extension != "gif", directory, progress)
+            picture = 0
+            crop = []
+        else:
+            start, end = ranges[0]
+            source = window_input(path, start, end)
+            lengths = [end - start]
+        duration = sum(lengths) / 1000
+        events = rebase_captions(captions, ranges, lengths)
+        (directory / "caption.ass").write_text(make_ass(events, **style, display_ratio=display_ratio), encoding="utf-8")
         candidate = directory / f"clip.{extension}"
-        for index, (width, fps) in enumerate(profiles):
+        for index, (edge, fps) in enumerate(profiles):
             progress(f"Rendering {extension.upper()}…" if index == 0 else "Trying a smaller export…")
-            video_filter = f"fps={fps},scale='min(iw,{width})':-2:flags=lanczos,setsar=1,ass=caption.ass"
+            video_filter = ",".join([f"fps={fps}", *crop, scale_filter(edge), "ass=caption.ass"])
             arguments = [
                 "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-filter_threads", "2", "-filter_complex_threads", "2",
-                "-ss", f"{start / 1000:.3f}", "-t", f"{duration:.3f}",
-                "-protocol_whitelist", "file,crypto,data", "-i", path,
-                "-t", f"{duration:.3f}", "-map_chapters", "-1", "-map_metadata", "-1",
+                *source, "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
             ]
             if extension == "gif":
-                colors = [192, 128, 96, 64, 48][index] if cap else 256
+                colors = [192, 128, 96, 64, 48, 48, 32][index] if cap else 256
                 arguments += ["-filter_complex", (
                     f"[0:{picture}]{video_filter},split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
                     "[b][p]paletteuse=dither=bayer:bayer_scale=4[out]"
@@ -264,5 +447,5 @@ def render_clip(path, picture, captions, style, options, output, progress):
             size = candidate.stat().st_size
             if size and (not cap or size <= cap):
                 candidate.replace(output)
-                return {"bytes": size, "seconds": duration}
+                return {"bytes": size, "seconds": duration, "segments": len(ranges), "bars_removed": found_bars}
     raise MediaError("The selected clip could not fit the MMS size limit. Select a shorter span or raise the limit.")

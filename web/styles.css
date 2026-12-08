@@ -106,6 +106,8 @@ h1 { font-size: clamp(25px, 3.1vw, 44px); font-weight: 750; letter-spacing: -.05
 .play-marker { width: 58px; height: 58px; display: grid; place-items: center; border-radius: 50%; border: 1px solid #b18be848; background: #9b68e324; }
 .play-marker::after { content: ""; width: 0; height: 0; margin-left: 5px; border: 8px solid transparent; border-left: 13px solid #dfcdff; transform: translateX(4px); }
 .viewer video, .viewer img { width: 100%; height: 100%; object-fit: contain; display: block; position: relative; }
+.viewer.has-preview { aspect-ratio: auto; background: transparent; box-shadow: none; }
+.viewer.has-preview video { height: auto; max-height: min(62vh, 600px); border-radius: inherit; }
 .viewer-label { position: absolute; top: 11px; left: 11px; padding: 4px 8px; border-radius: 5px; background: #171323c9; color: white; font-size: 11px; pointer-events: none; }
 .caption-panel { margin-top: 18px; overflow: hidden; }
 .caption-heading { padding: 14px 15px; border-bottom: 1px solid var(--line); }
@@ -129,11 +131,13 @@ fieldset > label, #mms-field label, #import-form > label, #track-fields label { 
 .input-unit { position: relative; }
 .input-unit input { padding-right: 42px !important; }
 .input-unit span { position: absolute; right: 12px; top: 10px; color: var(--muted); font-size: 12px; pointer-events: none; }
+.field-note { margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .segmented { display: grid; grid-template-columns: 1fr 1fr; background: #f3f0f7; border: 1px solid #e9e2f1; padding: 3px; border-radius: 8px; margin-top: 9px; }
 .segmented label { cursor: pointer; text-align: center; position: relative; }
 .segmented input { position: absolute; inset: auto; opacity: 0; }
 .segmented span { display: block; border-radius: 6px; padding: 6px; font-size: 12.5px; color: var(--muted); font-weight: 690; }
 .segmented input:checked + span { background: #fff; color: var(--accent-dark); box-shadow: 0 1px 3px #1e112922; }
+.segmented input:disabled + span { opacity: .55; cursor: default; }
 .segmented input:focus-visible + span { outline: 2px solid #8b69ea; }
 fieldset > .check-row { display: flex; align-items: center; gap: 7px; margin: 11px 0 0; cursor: pointer; }
 .check-row input { margin-left: 0; }
