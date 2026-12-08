@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.0.8] - 2026-12-08T14:06:21-05:00
+
+- Choose the Linux user and group IDs for Docker while keeping the existing library and exports.
+- Publish the Docker app on a chosen host IP address and show that address in the log.
+
 ## [0.0.7] - 2026-12-08T13:52:00-05:00
 
 - Fix Docker builds that do not supply the target architecture.

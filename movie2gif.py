@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
 import json
 import os
 import mimetypes
@@ -360,8 +361,11 @@ class LocalHandler(BaseHTTPRequestHandler):
 
     def valid_request(self):
         allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+        if published_host := getattr(self.server, "published_host", None):
+            allowed.add(f"{published_host}:{self.server.server_port}")
+        host = self.headers.get("Host")
         origin = self.headers.get("Origin")
-        return self.headers.get("Host") in allowed and (not origin or origin in {f"http://{host}" for host in allowed})
+        return host in allowed and (not origin or origin == f"http://{host}")
 
     def json_response(self, value, status=HTTPStatus.OK):
         content = json.dumps(value, ensure_ascii=False).encode()
@@ -419,7 +423,7 @@ class LocalHandler(BaseHTTPRequestHandler):
 
     def get_resource(self):
         if not self.valid_request():
-            self.json_response({"error": "Open the app on this PC."}, HTTPStatus.FORBIDDEN)
+            self.json_response({"error": "Open Movie to GIF using its configured address."}, HTTPStatus.FORBIDDEN)
             return
         parsed = urlsplit(self.path)
         path = parsed.path
@@ -455,7 +459,7 @@ class LocalHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.valid_request():
-            self.json_response({"error": "Open the app on this PC."}, HTTPStatus.FORBIDDEN)
+            self.json_response({"error": "Open Movie to GIF using its configured address."}, HTTPStatus.FORBIDDEN)
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
@@ -494,10 +498,23 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true", help="Open the app in the default browser")
     settings = parser.parse_args()
+    published_host = os.environ.get("MOVIE2GIF_HOST_IP") if settings.bind == "0.0.0.0" else None
+    if published_host:
+        try:
+            address = IPv4Address(published_host)
+            if address.is_unspecified or address.is_multicast:
+                raise ValueError
+        except ValueError:
+            parser.error("Set MOVIE2GIF_HOST_IP to a specific IPv4 address on the Docker host.")
     with ThreadingHTTPServer((settings.bind, settings.port), LocalHandler) as server:
+        server.published_host = published_host
         server.app = MovieApp(DATA)
-        url = f"http://127.0.0.1:{server.server_port}"
-        print(f"Movie to GIF is running at {url}", flush=True)
+        url = f"http://{published_host or '127.0.0.1'}:{server.server_port}"
+        if settings.bind == "0.0.0.0" and not published_host:
+            print(f"Movie to GIF is listening on port {server.server_port}. Open the address published by Docker.",
+                  flush=True)
+        else:
+            print(f"Movie to GIF is available at {url}", flush=True)
         if settings.open:
             webbrowser.open(url)
         try:

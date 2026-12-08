@@ -8,7 +8,7 @@ Movie to GIF is a local browser app that uses a video's closed captions to find 
 
 ### Docker
 
-Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.7/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
+Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.8/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
 
 Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For example, in PowerShell:
 
@@ -18,7 +18,22 @@ Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For exampl
 
 Open [Movie to GIF](http://127.0.0.1:8765/), then add a video using its container path, such as /media/movie.mkv. On Linux or macOS, set the variable with export MOVIE2GIF_MEDIA_DIR=/path/to/videos before running the same Compose commands.
 
-The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compose runs it as a non-root user with a read-only root filesystem, mounts videos read-only, and publishes the app on loopback. The movie2gif-data volume keeps the library, previews, and exports between container restarts. Download finished clips through the app. Rebuild with the same build command to pick up updates to the base image and Debian packages.
+Set these in the Portainer stack's environment variables or in a `.env` file next to `compose.yaml`.
+
+| Variable | Default | What to enter |
+| --- | --- | --- |
+| MOVIE2GIF_MEDIA_DIR | Required | Path to your videos on the Docker host. |
+| PUID | 10001 | Numeric Linux user ID. Run `id -u` as the user that can read your videos. |
+| PGID | 10001 | Numeric Linux group ID. Run `id -g` for the primary group. `GUID` is accepted as an alias. |
+| MOVIE2GIF_HOST_IP | 127.0.0.1 | IPv4 address of the Docker host's interface. Set it to the host's LAN IP to open the app from another device. |
+
+If you set `MOVIE2GIF_HOST_IP` to `192.168.1.50`, open `http://192.168.1.50:8765`. The startup log shows the configured URL. The app has no sign-in, so publish it on a trusted network.
+
+The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compose runs the app as a non-root user with a read-only root filesystem and mounts videos read-only. On startup, a separate permissions step updates ownership of the existing movie2gif-data volume for the selected IDs. The volume stores the caption library, previews, and exports. Rebuild with the same build command to pick up updates to the base image and Debian packages.
+
+If you build on the host for a Portainer stack, use the tagged GitHub source as shown below. In the stack, remove the `build` block under `movie2gif` and add `pull_policy: never` under that service. Keep `data-permissions` in the stack.
+
+    docker build --network=host --pull -t movie2gif:local 'https://github.com/bmackalicious/movie2gif.git#v0.0.8'
 
 The image includes local OCR for supported Latin-script image captions. For other image captions, an extended image needs Tesseract and the relevant language pack. Embedded text captions work directly.
 

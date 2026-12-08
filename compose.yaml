@@ -1,11 +1,17 @@
 services:
   movie2gif:
     build:
-      context: "${MOVIE2GIF_BUILD_CONTEXT:-https://github.com/bmackalicious/movie2gif.git#v0.0.7}"
+      context: "${MOVIE2GIF_BUILD_CONTEXT:-https://github.com/bmackalicious/movie2gif.git#v0.0.8}"
     image: movie2gif:local
+    depends_on:
+      data-permissions:
+        condition: service_completed_successfully
+    user: "${PUID:-10001}:${PGID:-${GUID:-10001}}"
+    environment:
+      MOVIE2GIF_HOST_IP: "${MOVIE2GIF_HOST_IP:-127.0.0.1}"
     init: true
     ports:
-      - "127.0.0.1:8765:8765"
+      - "${MOVIE2GIF_HOST_IP:-127.0.0.1}:8765:8765"
     read_only: true
     cap_drop:
       - ALL
@@ -21,6 +27,36 @@ services:
         bind:
           create_host_path: false
       - movie2gif-data:/data
+
+  data-permissions:
+    image: movie2gif:local
+    pull_policy: never
+    user: "0:0"
+    environment:
+      PUID: "${PUID:-10001}"
+      PGID: "${PGID:-${GUID:-10001}}"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - movie2gif-data:/data
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for id in "$$PUID" "$$PGID"; do
+          case "$$id" in
+            ''|*[!0-9]*) echo "Set PUID and PGID to numeric user and group IDs." >&2; exit 1 ;;
+          esac
+          if ! [ "$$id" -gt 0 ] || ! [ "$$id" -le 4294967294 ]; then
+            echo "Set PUID and PGID to valid non-root IDs." >&2
+            exit 1
+          fi
+        done
+        find /data -xdev \( ! -uid "$$PUID" -o ! -gid "$$PGID" \) \
+          -exec chown --no-dereference -- "$$PUID:$$PGID" {} +
 
 volumes:
   movie2gif-data:

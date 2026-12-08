@@ -24,6 +24,9 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: movie2gif-smoke
       MOVIE2GIF_BUILD_CONTEXT: ${{ github.ref_type != 'tag' && '.' || '' }}
+      PUID: "12000"
+      GUID: "12001"
+      MOVIE2GIF_HOST_IP: "127.0.0.2"
     steps:
       - name: Check out the tested commit
         run: |
@@ -37,7 +40,7 @@ jobs:
           printf '1\n00:00:00,300 --> 00:00:01,800\nReady for the demo.\n' > "$MOVIE2GIF_MEDIA_DIR/smoke.srt"
           # Exercise architecture detection when the builder does not provide a platform argument.
           docker compose build --pull --build-arg TARGETARCH=
-          image="$(docker compose config --images)"
+          image="$(docker compose config --images | sort -u)"
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --mount "type=bind,source=$MOVIE2GIF_MEDIA_DIR,target=/fixtures" -w /fixtures \
             --entrypoint /opt/seconv/seconv "$image" smoke.srt bluraysup \
@@ -47,22 +50,30 @@ jobs:
             --entrypoint ffmpeg "$image" -v error -f lavfi -i 'testsrc2=size=640x360:duration=2.5' \
             -i smoke.srt -i smoke.sup -map 0:v -map 1:s -map 2:s \
             -c:v libx264 -c:s:0 srt -c:s:1 copy smoke.mkv
+          docker compose run --rm --no-deps --user 10001:10001 --entrypoint sh movie2gif -ec \
+            'umask 077; printf GIF89a > /data/exports/prior.gif'
           docker compose up -d --no-build
-          docker compose exec -T movie2gif sh -ec 'test "$(id -u)" = 10001; test ! -w /app; test ! -w /media; test -w /data'
+          docker compose exec -T movie2gif sh -ec '
+            test "$(id -u):$(id -g)" = 12000:12001
+            test ! -w /app
+            test ! -w /media
+            test -w /data
+            test "$(stat -c %u:%g /data/exports/prior.gif)" = 12000:12001
+          '
       - name: Check text import, GIF and MP4 exports, and bitmap OCR
         run: |
           python3 - <<'PY'
           import json
           import time
-          from urllib.error import URLError
+          from urllib.error import HTTPError, URLError
           from urllib.request import Request, urlopen
 
-          base = "http://127.0.0.1:8765"
+          base = "http://127.0.0.2:8765"
           source = "/media/smoke.mkv"
 
           def api(path, body=None):
               payload = json.dumps(body).encode() if body is not None else None
-              request = Request(base + path, data=payload, headers={"Content-Type": "application/json"})
+              request = Request(base + path, data=payload, headers={"Content-Type": "application/json", "Origin": base})
               with urlopen(request, timeout=5) as response:
                   return json.load(response)
 
@@ -75,6 +86,15 @@ jobs:
           else:
               raise AssertionError("The container did not start.")
           assert "Liberation Sans" in state["fonts"] and state["tools"]["latin_ocr"]
+          with urlopen(base + "/files/export/prior.gif", timeout=5) as response:
+              assert response.read() == b"GIF89a", "An existing export became inaccessible."
+          for headers in ({"Host": "unexpected.invalid:8765"}, {"Origin": "http://unexpected.invalid:8765"}):
+              try:
+                  urlopen(Request(base + "/api/state", headers=headers), timeout=5).close()
+              except HTTPError as error:
+                  assert error.code == 403
+              else:
+                  raise AssertionError("The server accepted an unconfigured host or origin.")
 
           def complete(route, body):
               job = api(route, body)["job"]
@@ -105,6 +125,7 @@ jobs:
           assert ocr["cue_count"] == 1
           print("Text captions, capped GIF and MP4, and image-caption OCR passed.")
           PY
+          docker compose logs --no-color movie2gif | grep -F 'Movie to GIF is available at http://127.0.0.2:8765'
       - name: Collect logs and stop the test container
         if: always()
         run: |
