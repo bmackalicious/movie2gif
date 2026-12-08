@@ -125,6 +125,21 @@ h1 { font-size: clamp(25px, 3.1vw, 44px); font-weight: 750; letter-spacing: -.05
 .cue-text { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .pagination { display: flex; align-items: center; justify-content: space-between; padding: 6px 9px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
 
+.settings-sections { display: grid; gap: 6px; margin-top: 14px; }
+.settings-section { border: 1px solid var(--line); border-radius: 9px; }
+.settings-section > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  list-style: none; padding: 9px 11px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 720;
+}
+.settings-section > summary::-webkit-details-marker { display: none; }
+.settings-section > summary::after {
+  content: ""; width: 7px; height: 7px; margin-right: 2px;
+  border-right: 1.5px solid #716981; border-bottom: 1.5px solid #716981; transform: rotate(45deg);
+}
+.settings-section[open] > summary::after { transform: rotate(225deg); }
+.settings-section > summary:hover { background: #f8f5fe; }
+.settings-section > fieldset { margin: 0; padding: 0 11px 11px; }
+.settings-section > fieldset > :first-child { margin-top: 0; }
 fieldset { border: 0; padding: 0; margin: 19px 0 0; min-width: 0; }
 legend { font-size: 13px; font-weight: 720; margin-bottom: 3px; padding: 0; }
 fieldset > label, #mms-field label, .gif-settings label, #import-form > label, #track-fields label { display: block; font-size: 12px; font-weight: 640; color: #575063; margin: 10px 0 5px; }

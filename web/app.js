@@ -333,15 +333,16 @@ async function renderClip(preview) {
   if (!state.current || !state.selected.size || state.rendering) return;
   const profile = currentProfile();
   const gif = format() === "gif";
-  if (!fields.size.reportValidity() || !fields["padding-before"].reportValidity() || !fields["padding-after"].reportValidity()
-      || (!preview && profile === "mms" && !fields.limit.reportValidity())) return;
-  if (!preview && gif) {
-    const invalid = Object.values(gifInputs).find((input) => !input.checkValidity());
-    if (invalid) {
-      $("gif-settings").open = true;
-      invalid.reportValidity();
-      return;
+  const settings = [fields.size, fields["padding-before"], fields["padding-after"]];
+  if (!preview && profile === "mms") settings.push(fields.limit);
+  if (!preview && gif) settings.push(...Object.values(gifInputs));
+  const invalid = settings.find((input) => !input.checkValidity());
+  if (invalid) {
+    for (let section = invalid.closest("details"); section; section = section.parentElement.closest("details")) {
+      section.open = true;
     }
+    invalid.reportValidity();
+    return;
   }
   const revision = state.revision;
   state.rendering = true;

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.4] - 2026-12-08T13:03:06-05:00
+
+- Collapse each section in Clip settings. Caption style is first and open by default.
+
 ## [0.0.3] - 2026-12-08T12:51:07-05:00
 
 - Choose a Standard or MMS export profile for GIF and MP4.

@@ -65,80 +65,90 @@
 
     <aside class="sidebar settings" aria-label="Caption and export settings">
       <div class="panel-heading"><div><h2>Clip settings</h2><p>Style and export</p></div><span class="small-icon" aria-hidden="true">☷</span></div>
-      <fieldset>
-        <legend>Footage</legend>
-        <div class="segmented" role="group" aria-label="Clip mode">
-          <label><input type="radio" name="cut-mode" id="continuous-mode" checked disabled><span>Continuous</span></label>
-          <label><input type="radio" name="cut-mode" id="selected-mode" disabled><span>Selected only</span></label>
-        </div>
-        <fieldset class="padding-settings" aria-describedby="padding-note">
-          <legend>Padding (seconds)</legend>
-          <div class="padding-inputs">
-            <label for="padding-before">Before
-              <input id="padding-before" type="number" min="0" step="0.001" value="0" required>
-            </label>
-            <label for="padding-after">After
-              <input id="padding-after" type="number" min="0" step="0.001" value="0" required>
-            </label>
-          </div>
-          <p id="padding-note" class="field-note">Padding stops at the nearest unselected caption on each side.</p>
-        </fieldset>
-      </fieldset>
-      <fieldset>
-        <legend>Caption style</legend>
-        <label for="font">Font</label>
-        <select id="font"><option>Arial</option></select>
-        <label for="size">Size</label>
-        <div class="input-unit"><input id="size" type="number" min="14" max="72" step="1" value="34"><span>px</span></div>
-        <label for="position">Placement</label>
-        <select id="position"><option value="top">Top</option><option value="middle">Middle</option><option value="bottom" selected>Bottom</option></select>
-      </fieldset>
-      <fieldset>
-        <legend>Video framing</legend>
-        <label class="check-row"><input id="remove-bars" type="checkbox"> Remove black bars</label>
-        <label for="aspect">Aspect ratio</label>
-        <select id="aspect">
-          <option value="source">Keep framing</option>
-          <option value="16:9">16:9 widescreen</option>
-          <option value="4:3">4:3 standard</option>
-          <option value="1:1">1:1 square</option>
-          <option value="9:16">9:16 portrait</option>
-        </select>
-        <p class="field-note">Changing the aspect ratio crops from the center.</p>
-      </fieldset>
-      <fieldset class="export-fields">
-        <legend>Export</legend>
-        <div class="segmented" aria-label="Export format">
-          <label><input type="radio" name="format" value="gif" checked><span>GIF</span></label>
-          <label><input type="radio" name="format" value="mp4"><span>MP4</span></label>
-        </div>
-        <label for="export-profile">Export profile</label>
-        <select id="export-profile"><option value="standard">Standard</option><option value="mms">MMS</option></select>
-        <div id="mms-field" hidden>
-          <label for="limit">Maximum file size</label>
-          <div class="input-unit"><input id="limit" type="number" min="1" max="100000" step="1" value="300" required><span>KB</span></div>
-          <p class="field-note" id="mms-note">MMS may lower GIF dimensions, frame rate, or colors to meet the limit.</p>
-        </div>
-        <details class="gif-settings" id="gif-settings">
-          <summary>GIF settings</summary>
-          <label for="gif-edge">Longest edge (px)</label>
-          <input id="gif-edge" type="number" min="16" max="4096" step="1" value="960" required>
-          <div class="gif-settings-grid">
-            <div><label for="gif-fps">Frames per second</label><input id="gif-fps" type="number" min="1" max="50" step="1" value="20" required></div>
-            <div><label for="gif-colors">Max colors</label><input id="gif-colors" type="number" min="2" max="256" step="1" value="256" required></div>
-          </div>
-          <label for="gif-dither">Dithering</label>
-          <select id="gif-dither">
-            <option value="bayer">Ordered (Bayer)</option>
-            <option value="none">Off</option>
-            <option value="floyd_steinberg">Floyd–Steinberg</option>
-            <option value="sierra2_4a">Sierra Lite</option>
-          </select>
-          <label for="gif-loop">Looping</label>
-          <select id="gif-loop"><option value="0">Repeat forever</option><option value="-1">Play once</option></select>
+      <div class="settings-sections">
+        <details class="settings-section" open>
+          <summary id="caption-style-heading">Caption style</summary>
+          <fieldset aria-labelledby="caption-style-heading">
+            <label for="font">Font</label>
+            <select id="font"><option>Arial</option></select>
+            <label for="size">Size</label>
+            <div class="input-unit"><input id="size" type="number" min="14" max="72" step="1" value="34"><span>px</span></div>
+            <label for="position">Placement</label>
+            <select id="position"><option value="top">Top</option><option value="middle">Middle</option><option value="bottom" selected>Bottom</option></select>
+          </fieldset>
         </details>
-        <button class="button ghost reset-profile" type="button" id="reset-export-profile">Reset profile</button>
-      </fieldset>
+        <details class="settings-section">
+          <summary id="footage-heading">Footage</summary>
+          <fieldset aria-labelledby="footage-heading">
+            <div class="segmented" role="group" aria-label="Clip mode">
+              <label><input type="radio" name="cut-mode" id="continuous-mode" checked disabled><span>Continuous</span></label>
+              <label><input type="radio" name="cut-mode" id="selected-mode" disabled><span>Selected only</span></label>
+            </div>
+            <fieldset class="padding-settings" aria-describedby="padding-note">
+              <legend>Padding (seconds)</legend>
+              <div class="padding-inputs">
+                <label for="padding-before">Before
+                  <input id="padding-before" type="number" min="0" step="0.001" value="0" required>
+                </label>
+                <label for="padding-after">After
+                  <input id="padding-after" type="number" min="0" step="0.001" value="0" required>
+                </label>
+              </div>
+              <p id="padding-note" class="field-note">Padding stops at the nearest unselected caption on each side.</p>
+            </fieldset>
+          </fieldset>
+        </details>
+        <details class="settings-section">
+          <summary id="framing-heading">Video framing</summary>
+          <fieldset aria-labelledby="framing-heading">
+            <label class="check-row"><input id="remove-bars" type="checkbox"> Remove black bars</label>
+            <label for="aspect">Aspect ratio</label>
+            <select id="aspect">
+              <option value="source">Keep framing</option>
+              <option value="16:9">16:9 widescreen</option>
+              <option value="4:3">4:3 standard</option>
+              <option value="1:1">1:1 square</option>
+              <option value="9:16">9:16 portrait</option>
+            </select>
+            <p class="field-note">Changing the aspect ratio crops from the center.</p>
+          </fieldset>
+        </details>
+        <details class="settings-section">
+          <summary id="export-heading">Export</summary>
+          <fieldset aria-labelledby="export-heading">
+            <div class="segmented" aria-label="Export format">
+              <label><input type="radio" name="format" value="gif" checked><span>GIF</span></label>
+              <label><input type="radio" name="format" value="mp4"><span>MP4</span></label>
+            </div>
+            <label for="export-profile">Export profile</label>
+            <select id="export-profile"><option value="standard">Standard</option><option value="mms">MMS</option></select>
+            <div id="mms-field" hidden>
+              <label for="limit">Maximum file size</label>
+              <div class="input-unit"><input id="limit" type="number" min="1" max="100000" step="1" value="300" required><span>KB</span></div>
+              <p class="field-note" id="mms-note">MMS may lower GIF dimensions, frame rate, or colors to meet the limit.</p>
+            </div>
+            <details class="gif-settings" id="gif-settings">
+              <summary>GIF settings</summary>
+              <label for="gif-edge">Longest edge (px)</label>
+              <input id="gif-edge" type="number" min="16" max="4096" step="1" value="960" required>
+              <div class="gif-settings-grid">
+                <div><label for="gif-fps">Frames per second</label><input id="gif-fps" type="number" min="1" max="50" step="1" value="20" required></div>
+                <div><label for="gif-colors">Max colors</label><input id="gif-colors" type="number" min="2" max="256" step="1" value="256" required></div>
+              </div>
+              <label for="gif-dither">Dithering</label>
+              <select id="gif-dither">
+                <option value="bayer">Ordered (Bayer)</option>
+                <option value="none">Off</option>
+                <option value="floyd_steinberg">Floyd–Steinberg</option>
+                <option value="sierra2_4a">Sierra Lite</option>
+              </select>
+              <label for="gif-loop">Looping</label>
+              <select id="gif-loop"><option value="0">Repeat forever</option><option value="-1">Play once</option></select>
+            </details>
+            <button class="button ghost reset-profile" type="button" id="reset-export-profile">Reset profile</button>
+          </fieldset>
+        </details>
+      </div>
       <div class="render-actions">
         <button class="button secondary" type="button" id="preview" disabled><span aria-hidden="true">▷</span> Preview clip</button>
         <button class="button primary" type="button" id="export" disabled>Export GIF <span aria-hidden="true">↗</span></button>
