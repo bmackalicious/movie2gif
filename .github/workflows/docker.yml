@@ -67,7 +67,7 @@ jobs:
               try:
                   state = api("/api/state")
                   break
-              except URLError:
+              except (URLError, ConnectionError):
                   time.sleep(.5)
           else:
               raise AssertionError("The container did not start.")
