@@ -55,7 +55,7 @@ The app listens on http://127.0.0.1:8765 by default. Use --port to choose anothe
 ## Find and export a clip
 
 1. Choose **Add video**, open a folder, and select a video. Use **File type** to narrow the list. On Windows, you can browse the available drives or enter a network folder in **Folder**. Docker starts at /media. To paste a full file path, open **Enter a video path** and choose **Check file**.
-2. Select a subtitle track and choose **Index captions**. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
+2. Select a subtitle track and choose **Index captions**. The progress bar shows which step is running. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
 3. Search for a phrase across the library. Open a match and select the captions you want. **Continuous footage** keeps the video between the first and last selections. **Selected moments only** joins just the footage during selected captions. Both modes draw only the selected captions.
 4. Set **Before** and **After** padding separately in seconds. The app stops padding at unselected captions and joins any padded segments that meet. Under **Video framing**, remove detected black bars or center crop to an aspect ratio. Set the caption style, then preview and export. Clips longer than 20 seconds require confirmation. Choose **Cancel render** to stop a preview or export. MP4 preserves source audio when available. GIF exports are silent.
 5. Choose **Standard** or **MMS** under **Export profile**. MMS works with both formats and starts with a 300 KB file size limit. Adjust the limit as needed. The app checks the final file against the cap.

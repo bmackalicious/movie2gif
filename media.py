@@ -1,6 +1,7 @@
 """Read timed subtitles and render local clips with FFmpeg and SeConv."""
 
 from bisect import bisect_left, bisect_right
+from contextlib import ExitStack
 import json
 import math
 import os
@@ -89,33 +90,59 @@ def available_tools():
     }
 
 
-def run(name, arguments, *, cwd=None, timeout=1800, env=None, cancel=None):
+def run(name, arguments, *, cwd=None, timeout=1800, env=None, cancel=None, on_stdout=None):
     check_cancelled(cancel)
     executable = tool(name)
     if not executable:
         raise MediaError(f"{name} is missing. Run setup.ps1 from the project folder.")
     try:
-        with subprocess.Popen(
-            [executable, *map(str, arguments)], cwd=cwd, env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ) as process:
+        with ExitStack() as stack:
+            destination = subprocess.PIPE
+            transcript = None
+            if on_stdout is not None:
+                folder = stack.enter_context(TemporaryDirectory(dir=cwd))
+                log_path = Path(folder) / "stdout.log"
+                destination = stack.enter_context(log_path.open("wb"))
+                transcript = stack.enter_context(log_path.open(encoding="utf-8", errors="replace"))
+            process = stack.enter_context(subprocess.Popen(
+                [executable, *map(str, arguments)], cwd=cwd, env=env,
+                stdout=destination, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ))
+            pending_line = ""
+
+            def report_output():
+                nonlocal pending_line
+                lines = (pending_line + transcript.read()).split("\n")
+                pending_line = lines.pop()
+                for line in lines:
+                    on_stdout(line)
+
             deadline = monotonic() + timeout
             try:
                 while True:
                     check_cancelled(cancel)
                     remaining = max(0, deadline - monotonic())
                     try:
-                        stdout, stderr = process.communicate(timeout=min(0.25, remaining) if cancel else remaining)
+                        interval = min(0.25, remaining) if cancel is not None or transcript is not None else remaining
+                        stdout, stderr = process.communicate(timeout=interval)
                         break
                     except subprocess.TimeoutExpired:
                         if monotonic() >= deadline:
                             raise
+                        if transcript is not None:
+                            report_output()
             except BaseException:
                 process.kill()
                 process.communicate()
                 raise
+            if transcript is not None:
+                report_output()
+                if pending_line:
+                    on_stdout(pending_line)
+                transcript.seek(0)
+                stdout = transcript.read()
     except subprocess.TimeoutExpired as error:
         raise MediaError(f"{name} timed out. Try a shorter clip or reopen the source video.") from error
     except OSError as error:
@@ -276,7 +303,27 @@ def group_captions(captions):
     return groups
 
 
-def extract_captions(path, track, directory, progress):
+def extract_caption_track(arguments, output, duration, message, progress):
+    progress(message)
+    last_percentage = 0
+
+    def report_time(line):
+        nonlocal last_percentage
+        key, _, value = line.partition("=")
+        if key == "out_time_us" and value.isdecimal():
+            seconds = int(value) / 1_000_000
+            percentage = min(99, int(seconds / duration * 100))
+            if percentage > last_percentage:
+                last_percentage = percentage
+                progress(message, percentage)
+
+    if duration > 0:
+        run("ffmpeg", ["-progress", "pipe:1", *arguments, output], on_stdout=report_time)
+    else:
+        run("ffmpeg", [*arguments, output])
+
+
+def extract_captions(path, track, directory, duration, progress):
     arguments = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                  "-protocol_whitelist", "file,crypto,data", "-i", path, "-map", f"0:{track['index']}"]
     if track["bitmap"]:
@@ -292,19 +339,25 @@ def extract_captions(path, track, directory, progress):
         if not tool("seconv"):
             raise MediaError("Subtitle Edit OCR is missing. Run setup.ps1 from the project folder.")
         # Remux just the requested stream so the OCR tool never guesses between tracks.
-        progress("Reading subtitle images from the video…")
         source = directory / ("track.sup" if track["codec"] == "hdmv_pgs_subtitle" else "track.mkv")
-        run("ffmpeg", [*arguments, "-c:s", "copy", source])
-        progress("Recognizing caption text on this PC…")
+        extract_caption_track([*arguments, "-c:s", "copy"], source, duration,
+                              "Reading subtitle images from the video…", progress)
+        progress("Recognizing caption text…")
+
+        def report_images(line):
+            if match := re.search(r"\bOCR (\d+)/([1-9]\d*) \(\d+%\)", line):
+                count, total = map(int, match.groups())
+                progress(f"Recognizing subtitle images ({count:,} of {total:,})…", min(99, 100 * count // total))
+
         environment = os.environ.copy()
         tesseract = tool("tesseract")
         if tesseract:
             environment["PATH"] = str(Path(tesseract).parent) + os.pathsep + environment.get("PATH", "")
         run("seconv", [source.name, "subrip", *ocr, "--output-filename:captions.srt",
-                       "--encoding:utf-8", "--overwrite"], cwd=directory, env=environment)
+                       "--encoding:utf-8", "--overwrite"], cwd=directory, env=environment, on_stdout=report_images)
     else:
-        progress("Reading timed caption text…")
-        run("ffmpeg", [*arguments, "-c:s", "srt", directory / "captions.srt"])
+        extract_caption_track([*arguments, "-c:s", "srt"], directory / "captions.srt", duration,
+                              "Reading timed caption text…", progress)
     outfile = directory / "captions.srt"
     if not outfile.is_file():
         raise MediaError("No caption text was produced. Try another subtitle track.")

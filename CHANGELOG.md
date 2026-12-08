@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.10] - 2026-12-08T16:46:30-05:00
+
+- Show progress while reading and recognizing captions during video import.
+
 ## [0.0.9] - 2026-12-08T14:35:00-05:00
 
 - Browse folders, filter by video file type, and select a file in Add video.

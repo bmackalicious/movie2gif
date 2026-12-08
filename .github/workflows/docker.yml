@@ -121,6 +121,7 @@ jobs:
               for _ in range(120):
                   state = api("/api/jobs/" + job)
                   if state["state"] == "done":
+                      assert state["percent"] == 100
                       return state["result"]
                   assert state["state"] != "error", state["message"]
                   time.sleep(.25)

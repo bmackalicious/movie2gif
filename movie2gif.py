@@ -200,10 +200,10 @@ class Jobs:
             cancel = job["cancel"]
             job.update(state="running", message="Starting…", updated=monotonic())
 
-        def progress(message):
+        def progress(message, percent=None):
             with self.lock:
                 if job["state"] == "running":
-                    job.update(message=message, updated=monotonic())
+                    job.update(message=message, percent=percent, updated=monotonic())
 
         result = None
         try:
@@ -217,7 +217,7 @@ class Jobs:
             traceback.print_exc()
             outcome = {"state": "error", "message": "The operation failed. See the app terminal for details."}
         else:
-            outcome = {"state": "done", "message": "Ready", "result": result}
+            outcome = {"state": "done", "message": "Ready", "percent": 100, "result": result}
 
         with self.lock:
             if cancel is None or not cancel.is_set():
@@ -235,7 +235,7 @@ class Jobs:
     def read(self, job_id):
         with self.lock:
             job = self.items.get(job_id)
-            return {name: job[name] for name in ("state", "message", "result") if name in job} if job else None
+            return {name: job[name] for name in ("state", "message", "percent", "result") if name in job} if job else None
 
 
 def assert_same_file(path, info):
@@ -261,18 +261,20 @@ class MovieApp:
             raise media.MediaError("Choose a subtitle track to index.")
 
         def index_video(job_id, progress, _cancel):
+            progress("Checking the video and subtitle track…")
             info = media.probe(path)
             track = next((track for track in info["tracks"] if track["index"] == track_index), None)
             if not track:
                 raise media.MediaError("This track is no longer available. Check the file again.")
             with TemporaryDirectory(dir=self.scratch) as folder:
-                groups = media.extract_captions(path, track, Path(folder), progress)
+                groups = media.extract_captions(path, track, Path(folder), info["duration"], progress)
             assert_same_file(path, info)
             progress("Saving the searchable captions…")
             indexed = self.library.index_video(info, track, groups)
             poster_time = min(60, info["duration"] * 0.15)
             poster = self.previews / f"video-{indexed['video_id']}.jpg"
             try:
+                progress("Creating a preview image…")
                 media.run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                                     "-ss", poster_time, "-protocol_whitelist", "file,crypto,data",
                                     "-i", path, "-map", f"0:{info['picture']}", "-frames:v", "1",

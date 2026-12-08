@@ -27,10 +27,10 @@ async function api(path, body) {
   return payload;
 }
 
-async function waitForJob(job, onMessage) {
+async function waitForJob(job, onProgress) {
   for (;;) {
     const progress = await api("/api/jobs/" + job);
-    onMessage(progress.message);
+    onProgress(progress.message, progress.percent);
     if (progress.state === "done") return progress.result;
     if (progress.state === "cancelled") return null;
     if (progress.state === "error") throw new Error(progress.message);
@@ -507,7 +507,7 @@ function resetFile() {
 function showTrackNote() {
   const track = state.pendingFile?.tracks.find((item) => item.index === Number(fields.track.value));
   $("track-note").textContent = track?.bitmap
-    ? "The app will recognize and index the caption text on this PC." : "The app will read the track’s timed text.";
+    ? "The app will recognize and index the caption text." : "The app will read the track’s timed text.";
 }
 
 async function checkFile() {
@@ -548,11 +548,22 @@ async function indexVideo(event) {
   state.importing = true;
   const controls = [fields.path, fields.track, $("video-browser"), $("probe"), $("index-video"), $("use-sample"), $("close-dialog")];
   for (const control of controls) control.disabled = true;
+  const bar = $("import-progress");
+  bar.removeAttribute("value");
+  bar.hidden = false;
   message("import-status", "Preparing to index captions…");
   try {
     const body = { path: state.pendingFile.path, track: Number(fields.track.value) };
     const { job } = await api("/api/import", body);
-    const result = await waitForJob(job, (text) => message("import-status", text));
+    const result = await waitForJob(job, (text, percent) => {
+      if (Number.isFinite(percent)) {
+        bar.value = percent;
+        text += " " + percent + "%";
+      } else {
+        bar.removeAttribute("value");
+      }
+      if ($("import-status").textContent !== text) message("import-status", text);
+    });
     await loadLibrary();
     await openVideo(result.video_id, null, true);
     $("import-dialog").close();
@@ -560,6 +571,7 @@ async function indexVideo(event) {
   } catch (error) {
     message("import-status", error.message, true);
   } finally {
+    bar.hidden = true;
     state.importing = false;
     for (const control of controls) control.disabled = false;
   }
