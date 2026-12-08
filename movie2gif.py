@@ -440,8 +440,13 @@ class LocalHandler(BaseHTTPRequestHandler):
             self.json_response({"videos": videos, "tools": media.available_tools(),
                                 "fonts": media.FONTS,
                                 "sample": str(sample) if sample and sample.is_absolute() and sample.is_file() else None,
+                                "video_types": sorted(media.VIDEO_EXTENSIONS),
                                 "export_profiles": media.EXPORT_PROFILES,
                                 "releases": release_history()})
+        elif path == "/api/video-files":
+            if self.server.server_address[0] != "127.0.0.1" and not os.environ.get("MOVIE2GIF_MEDIA_ROOT"):
+                raise media.MediaError("Set MOVIE2GIF_MEDIA_ROOT to browse folders on a network server.")
+            self.json_response(media.browse_videos(args.get("folder", [""])[0], args.get("type", [""])[0]))
         elif path == "/api/search":
             self.json_response(self.app.library.search(args.get("q", [""])[0]))
         elif match := re.fullmatch(r"/api/videos/(\d+)/captions", path):

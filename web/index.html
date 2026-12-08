@@ -167,11 +167,32 @@
       <button class="button primary" value="continue" id="confirm-render">Continue</button>
     </form>
   </dialog>
-  <dialog id="import-dialog">
+  <dialog id="import-dialog" aria-labelledby="import-title">
     <form id="import-form">
-      <div class="dialog-heading"><div><h2>Add a video</h2><p>Use a file on this PC or a Windows network share.</p></div><button type="button" id="close-dialog" class="button ghost" aria-label="Close">✕</button></div>
-      <label for="path">Video file path</label>
-      <div class="path-row"><input id="path" placeholder="C:\Videos\movie.mkv" autocomplete="off" required><button id="probe" class="button secondary" type="button">Check file</button></div>
+      <div class="dialog-heading"><h2 id="import-title">Add a video</h2><button type="button" id="close-dialog" class="button ghost" aria-label="Close">✕</button></div>
+      <fieldset id="video-browser" aria-label="Browse videos">
+        <div class="browse-controls">
+          <div>
+            <label for="browse-folder">Folder</label>
+            <div class="path-row">
+              <button type="button" class="button secondary" id="browse-up" aria-label="Go to parent folder" disabled>Up</button>
+              <input id="browse-folder" placeholder="Drive or folder path" autocomplete="off" spellcheck="false">
+              <button type="button" class="button secondary" id="browse-go">Go</button>
+            </div>
+          </div>
+          <div>
+            <label for="browse-type">File type</label>
+            <select id="browse-type"><option value="">All videos</option></select>
+          </div>
+        </div>
+        <div id="browse-files" class="browse-files" role="group" aria-label="Folders and videos" aria-busy="false"></div>
+        <p id="browse-status" class="status" role="status"></p>
+      </fieldset>
+      <details class="manual-path">
+        <summary>Enter a video path</summary>
+        <label for="path">Video file path</label>
+        <div class="path-row"><input id="path" placeholder="Full video path" autocomplete="off" spellcheck="false" required><button id="probe" class="button secondary" type="button">Check file</button></div>
+      </details>
       <button class="button text-button" type="button" id="use-sample" hidden>Use configured sample</button>
       <div id="track-fields" hidden>
         <label for="track">Subtitle track</label>

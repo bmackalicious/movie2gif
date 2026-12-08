@@ -50,6 +50,10 @@ jobs:
             --entrypoint ffmpeg "$image" -v error -f lavfi -i 'testsrc2=size=640x360:duration=2.5' \
             -i smoke.srt -i smoke.sup -map 0:v -map 1:s -map 2:s \
             -c:v libx264 -c:s:0 srt -c:s:1 copy smoke.mkv
+          mkdir "$MOVIE2GIF_MEDIA_DIR/Caption demos"
+          mv "$MOVIE2GIF_MEDIA_DIR/smoke.mkv" "$MOVIE2GIF_MEDIA_DIR/Caption demos/"
+          ln -s /etc "$MOVIE2GIF_MEDIA_DIR/outside"
+          ln -s /etc/passwd "$MOVIE2GIF_MEDIA_DIR/outside.mkv"
           docker compose run --rm --no-deps --user 10001:10001 --entrypoint sh movie2gif -ec \
             'umask 077; printf GIF89a > /data/exports/prior.gif'
           docker compose up -d --no-build
@@ -60,16 +64,16 @@ jobs:
             test -w /data
             test "$(stat -c %u:%g /data/exports/prior.gif)" = 12000:12001
           '
-      - name: Check text import, GIF and MP4 exports, and bitmap OCR
+      - name: Check browsing, text import, GIF and MP4 exports, and bitmap OCR
         run: |
           python3 - <<'PY'
           import json
           import time
           from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
           from urllib.request import Request, urlopen
 
           base = "http://127.0.0.2:8765"
-          source = "/media/smoke.mkv"
 
           def api(path, body=None):
               payload = json.dumps(body).encode() if body is not None else None
@@ -95,6 +99,22 @@ jobs:
                   assert error.code == 403
               else:
                   raise AssertionError("The server accepted an unconfigured host or origin.")
+
+          root = api("/api/video-files")
+          assert root["folder"] == "/media" and root["parent"] is None
+          assert [item["name"] for item in root["entries"]] == ["Caption demos"], root
+          folder = root["entries"][0]["path"]
+          mkv = api("/api/video-files?" + urlencode({"folder": folder, "type": ".mkv"}))
+          assert mkv["parent"] == "/media" and len(mkv["entries"]) == 1, mkv
+          assert not api("/api/video-files?" + urlencode({"folder": folder, "type": ".mp4"}))["entries"]
+          for outside in ("/etc", "/media/outside", "/media/../etc"):
+              try:
+                  api("/api/video-files?" + urlencode({"folder": outside}))
+              except HTTPError as error:
+                  assert error.code == 400
+              else:
+                  raise AssertionError("The browser listed a folder outside /media.")
+          source = mkv["entries"][0]["path"]
 
           def complete(route, body):
               job = api(route, body)["job"]

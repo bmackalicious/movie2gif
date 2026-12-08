@@ -8,6 +8,7 @@ const exportStorageKey = "movie2gif.export-profiles";
 const state = {
   videos: [], sample: null, current: null, selected: new Map(), captions: [],
   offset: 0, count: 0, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
+  browseRequest: 0, browseFolder: "",
   pendingFile: null, importing: false, rendering: false, revision: 0,
   renderJob: null, cancelling: false,
   exportDefaults: null, exportSettings: {},
@@ -112,6 +113,11 @@ async function loadLibrary() {
   state.videos = payload.videos;
   state.sample = payload.sample;
   $("use-sample").hidden = !state.sample;
+  const filter = $("browse-type");
+  const fileType = filter.value;
+  filter.replaceChildren(new Option("All videos", ""),
+    ...payload.video_types.map((extension) => new Option(extension.slice(1).toUpperCase(), extension)));
+  filter.value = fileType;
   $("library-message").hidden = payload.tools.ffmpeg && payload.tools.ffprobe;
   $("library-message").textContent = "Media tools are missing. Run setup.ps1 from the project folder.";
   const font = fields.font.value;
@@ -443,11 +449,58 @@ async function renderClip(preview) {
   }
 }
 
+async function browseFolder(folder) {
+  const token = ++state.browseRequest;
+  const list = $("browse-files");
+  const query = new URLSearchParams({ folder, type: $("browse-type").value });
+  list.setAttribute("aria-busy", "true");
+  message("browse-status", "Opening folder…");
+  try {
+    const listing = await api("/api/video-files?" + query);
+    if (token !== state.browseRequest) return;
+    const focusList = list.contains(document.activeElement);
+    state.browseFolder = listing.folder;
+    $("browse-folder").value = listing.folder;
+    const parent = $("browse-up");
+    parent.disabled = listing.parent === null;
+    parent.dataset.path = listing.parent ?? "";
+    const entries = document.createDocumentFragment();
+    for (const entry of listing.entries) {
+      const button = create("button", "browse-entry");
+      button.type = "button";
+      button.append(create("span", "browse-name", entry.name));
+      if (entry.directory) {
+        button.append(create("span", "browse-kind", "Folder ›"));
+        button.addEventListener("click", () => browseFolder(entry.path));
+      } else {
+        button.dataset.path = entry.path;
+        button.setAttribute("aria-pressed", String(entry.path === fields.path.value));
+        button.addEventListener("click", () => {
+          fields.path.value = entry.path;
+          checkFile();
+        });
+      }
+      entries.append(button);
+    }
+    list.replaceChildren(entries);
+    list.scrollTop = 0;
+    if (focusList) (list.querySelector("button") || $("browse-folder")).focus();
+    message("browse-status", listing.entries.length ? "" : "No folders or matching video files here.");
+  } catch (error) {
+    if (token === state.browseRequest) message("browse-status", error.message, true);
+  } finally {
+    if (token === state.browseRequest) list.setAttribute("aria-busy", "false");
+  }
+}
+
 function resetFile() {
   state.fileRequest++;
   state.pendingFile = null;
   $("track-fields").hidden = true;
   $("index-video").disabled = true;
+  for (const button of $("browse-files").querySelectorAll("button[data-path]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.path === fields.path.value));
+  }
   message("import-status", "");
 }
 
@@ -493,7 +546,7 @@ async function indexVideo(event) {
   event.preventDefault();
   if (!state.pendingFile || state.importing) return;
   state.importing = true;
-  const controls = [fields.path, fields.track, $("probe"), $("index-video"), $("use-sample"), $("close-dialog")];
+  const controls = [fields.path, fields.track, $("video-browser"), $("probe"), $("index-video"), $("use-sample"), $("close-dialog")];
   for (const control of controls) control.disabled = true;
   message("import-status", "Preparing to index captions…");
   try {
@@ -552,12 +605,22 @@ $("preview").addEventListener("click", () => renderClip(true));
 $("export").addEventListener("click", () => renderClip(false));
 $("cancel-render").addEventListener("click", cancelRender);
 $("add-video").addEventListener("click", () => {
-  resetFile();
   fields.path.value = "";
+  resetFile();
   $("import-dialog").showModal();
-  fields.path.focus();
+  $("browse-folder").focus();
+  browseFolder(state.browseFolder);
 });
 $("close-dialog").addEventListener("click", () => $("import-dialog").close());
+$("import-dialog").addEventListener("close", () => { state.browseRequest++; });
+$("browse-up").addEventListener("click", () => browseFolder($("browse-up").dataset.path));
+$("browse-go").addEventListener("click", () => browseFolder($("browse-folder").value));
+$("browse-type").addEventListener("change", () => browseFolder(state.browseFolder));
+$("browse-folder").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  browseFolder(event.currentTarget.value);
+});
 $("show-changelog").addEventListener("click", () => $("changelog-dialog").showModal());
 $("close-changelog").addEventListener("click", () => $("changelog-dialog").close());
 $("import-dialog").addEventListener("cancel", (event) => { if (state.importing) event.preventDefault(); });

@@ -8,7 +8,7 @@ Movie to GIF is a local browser app that uses a video's closed captions to find 
 
 ### Docker
 
-Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.8/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
+Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.9/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
 
 Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For example, in PowerShell:
 
@@ -16,7 +16,7 @@ Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For exampl
     docker compose build --pull --no-cache
     docker compose up -d
 
-Open [Movie to GIF](http://127.0.0.1:8765/), then add a video using its container path, such as /media/movie.mkv. On Linux or macOS, set the variable with export MOVIE2GIF_MEDIA_DIR=/path/to/videos before running the same Compose commands.
+Open [Movie to GIF](http://127.0.0.1:8765/), then choose **Add video** to browse the mounted media folder. On Linux or macOS, set the variable with export MOVIE2GIF_MEDIA_DIR=/path/to/videos before running the same Compose commands.
 
 Set these in the Portainer stack's environment variables or in a `.env` file next to `compose.yaml`.
 
@@ -33,7 +33,7 @@ The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compos
 
 If you build on the host for a Portainer stack, use the tagged GitHub source as shown below. In the stack, remove the `build` block under `movie2gif` and add `pull_policy: never` under that service. Keep `data-permissions` in the stack.
 
-    docker build --network=host --pull -t movie2gif:local 'https://github.com/bmackalicious/movie2gif.git#v0.0.8'
+    docker build --network=host --pull -t movie2gif:local 'https://github.com/bmackalicious/movie2gif.git#v0.0.9'
 
 The image includes local OCR for supported Latin-script image captions. For other image captions, an extended image needs Tesseract and the relevant language pack. Embedded text captions work directly.
 
@@ -50,8 +50,8 @@ The app listens on http://127.0.0.1:8765 by default. Use --port to choose anothe
 
 ## Find and export a clip
 
-1. Choose **Add video** and paste its absolute path. The app can read a mapped drive or a network share when the signed-in Windows account can access it. Set the optional MOVIE2GIF_SAMPLE environment variable to a local test video if you want it available in the import dialog.
-2. Choose **Check file**, select a subtitle track, and choose **Index captions**. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
+1. Choose **Add video**, open a folder, and select a video. Use **File type** to narrow the list. On Windows, you can browse the available drives or enter a network folder in **Folder**. Docker starts at /media. To paste a full file path, open **Enter a video path** and choose **Check file**.
+2. Select a subtitle track and choose **Index captions**. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
 3. Search for a phrase across the library. Open a match and select the captions you want. **Continuous footage** keeps the video between the first and last selections. **Selected moments only** joins just the footage during selected captions. Both modes draw only the selected captions.
 4. Set **Before** and **After** padding separately in seconds. The app stops padding at unselected captions and joins any padded segments that meet. Under **Video framing**, remove detected black bars or center crop to an aspect ratio. Set the caption style, then preview and export. Clips longer than 20 seconds require confirmation. Choose **Cancel render** to stop a preview or export. MP4 preserves source audio when available. GIF exports are silent.
 5. Choose **Standard** or **MMS** under **Export profile**. MMS works with both formats and starts with a 300 KB file size limit. Adjust the limit as needed. The app checks the final file against the cap.

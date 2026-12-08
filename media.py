@@ -127,6 +127,61 @@ def run(name, arguments, *, cwd=None, timeout=1800, env=None, cancel=None):
     return stdout
 
 
+def configured_media_root():
+    setting = os.environ.get("MOVIE2GIF_MEDIA_ROOT")
+    return Path(setting).resolve() if setting else None
+
+
+def browse_videos(value, extension):
+    if extension and extension not in VIDEO_EXTENSIONS:
+        raise MediaError("Choose a supported video file type.")
+    try:
+        root = configured_media_root()
+        value = value.strip().strip('"')
+        if not value and root is None and os.name == "nt":
+            from ctypes import WinError, windll
+
+            mask = windll.kernel32.GetLogicalDrives()
+            if not mask:
+                raise WinError()
+            drives = [f"{letter}:\\" for index, letter in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ") if mask & (1 << index)]
+            return {"folder": "", "parent": None, "entries": [
+                {"name": drive, "path": drive, "directory": True} for drive in drives
+            ]}
+        folder = Path(value) if value else root or Path.home()
+        if not folder.is_absolute():
+            raise MediaError("Enter the full path to a folder.")
+        folder = folder.resolve()
+        if root is not None and not folder.is_relative_to(root):
+            raise MediaError("Choose a folder under the configured media directory.")
+        entries = []
+        with os.scandir(folder) as children:
+            for child in children:
+                path = Path(child.path)
+                try:
+                    if root is not None and not path.resolve(strict=True).is_relative_to(root):
+                        continue
+                    directory = child.is_dir()
+                    suffix = path.suffix.lower()
+                    if not directory and (suffix not in VIDEO_EXTENSIONS or
+                                          (extension and extension != suffix) or not child.is_file()):
+                        continue
+                except (OSError, RuntimeError):
+                    continue
+                entries.append({"name": child.name, "path": child.path, "directory": directory})
+    except (OSError, RuntimeError, ValueError) as error:
+        raise MediaError("The folder could not be opened. Check the path and your permissions.") from error
+
+    parent = None
+    if folder != root:
+        if folder.parent != folder:
+            parent = str(folder.parent)
+        elif os.name == "nt":
+            parent = ""
+    entries.sort(key=lambda entry: (not entry["directory"], entry["name"].casefold(), entry["name"]))
+    return {"folder": str(folder), "parent": parent, "entries": entries}
+
+
 def source_path(value):
     if not isinstance(value, str) or not value.strip():
         raise MediaError("Enter the full path to a video file.")
@@ -135,8 +190,8 @@ def source_path(value):
         raise MediaError("Enter the full path to a supported video file, such as MKV or MP4.")
     try:
         path = path.resolve(strict=True)
-        media_root = os.environ.get("MOVIE2GIF_MEDIA_ROOT")
-        if media_root and not path.is_relative_to(Path(media_root).resolve()):
+        media_root = configured_media_root()
+        if media_root is not None and not path.is_relative_to(media_root):
             raise MediaError("Choose a video under the configured media directory.")
         if not path.is_file():
             raise OSError

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.9] - 2026-12-08T14:35:00-05:00
+
+- Browse folders, filter by video file type, and select a file in Add video.
+
 ## [0.0.8] - 2026-12-08T14:06:21-05:00
 
 - Choose the Linux user and group IDs for Docker while keeping the existing library and exports.
