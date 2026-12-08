@@ -35,7 +35,8 @@ jobs:
         run: |
           mkdir -p "$MOVIE2GIF_MEDIA_DIR"
           printf '1\n00:00:00,300 --> 00:00:01,800\nReady for the demo.\n' > "$MOVIE2GIF_MEDIA_DIR/smoke.srt"
-          docker compose build --pull
+          # Exercise architecture detection when the builder does not provide a platform argument.
+          docker compose build --pull --build-arg TARGETARCH=
           image="$(docker compose config --images)"
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --mount "type=bind,source=$MOVIE2GIF_MEDIA_DIR,target=/fixtures" -w /fixtures \

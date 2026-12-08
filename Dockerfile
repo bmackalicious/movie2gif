@@ -2,10 +2,11 @@ FROM python:3.15-slim-trixie AS ocr-download
 
 ARG TARGETARCH
 RUN set -eu; \
-    case "$TARGETARCH" in \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
         amd64) archive=SeConv-Linux-x64.tar.gz; digest=6d640b4e4dcb49cf8e5b85ecd276d9603b7513178dbbc7ab5c1bec5e44aeda16 ;; \
         arm64) archive=SeConv-Linux-ARM64.tar.gz; digest=7a70e51beba753e6ff74c9e96267e4b3c49f0225384afb21e04dd86a53bb9859 ;; \
-        *) printf 'SeConv is unavailable for %s\n' "$TARGETARCH" >&2; exit 1 ;; \
+        *) printf 'SeConv is unavailable for %s\n' "$arch" >&2; exit 1 ;; \
     esac; \
     python -c 'import sys; from urllib.request import urlretrieve; urlretrieve(sys.argv[1], sys.argv[2])' \
         "https://github.com/SubtitleEdit/subtitleedit/releases/download/v5.4.0/$archive" /tmp/seconv.tar.gz; \

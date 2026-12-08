@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.7] - 2026-12-08T13:52:00-05:00
+
+- Fix Docker builds that do not supply the target architecture.
+
 ## [0.0.6] - 2026-12-08T13:39:00-05:00
 
 - Confirm before previewing or exporting clips longer than 20 seconds.

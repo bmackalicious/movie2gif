@@ -8,7 +8,7 @@ Movie to GIF is a local browser app that uses a video's closed captions to find 
 
 ### Docker
 
-Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.6/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
+Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.7/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
 
 Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For example, in PowerShell:
 
