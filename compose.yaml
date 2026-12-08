@@ -1,6 +1,7 @@
 services:
   movie2gif:
-    build: .
+    build:
+      context: "${MOVIE2GIF_BUILD_CONTEXT:-https://github.com/bmackalicious/movie2gif.git#v0.0.5}"
     image: movie2gif:local
     init: true
     ports:

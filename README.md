@@ -8,6 +8,8 @@ Movie to GIF is a local browser app that uses a video's closed captions to find 
 
 ### Docker
 
+Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.5/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
+
 Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For example, in PowerShell:
 
     $env:MOVIE2GIF_MEDIA_DIR = 'C:\Videos'
@@ -19,6 +21,8 @@ Open [Movie to GIF](http://127.0.0.1:8765/), then add a video using its containe
 The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compose runs it as a non-root user with a read-only root filesystem, mounts videos read-only, and publishes the app on loopback. The movie2gif-data volume keeps the library, previews, and exports between container restarts. Download finished clips through the app. Rebuild with the same build command to pick up updates to the base image and Debian packages.
 
 The image includes local OCR for supported Latin-script image captions. For other image captions, an extended image needs Tesseract and the relevant language pack. Embedded text captions work directly.
+
+To upgrade, replace `compose.yaml` with the copy from the newer [GitHub release](https://github.com/bmackalicious/movie2gif/releases) and rerun the build and startup commands. To build from a local checkout, set `MOVIE2GIF_BUILD_CONTEXT` to `.`.
 
 ### Windows without Docker
 
