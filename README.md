@@ -8,7 +8,7 @@ Movie to GIF is a local browser app that uses a video's closed captions to find 
 
 ### Docker
 
-Download [compose.yaml](https://raw.githubusercontent.com/bmackalicious/movie2gif/v0.0.9/compose.yaml) and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
+Download the source archive from the [latest GitHub release](https://github.com/bmackalicious/movie2gif/releases/latest), extract `compose.yaml`, and run the commands below from the folder containing it. Compose fetches the tagged source from GitHub and builds the image on your machine.
 
 Set MOVIE2GIF_MEDIA_DIR to the host directory containing your videos. For example, in PowerShell:
 
@@ -31,9 +31,13 @@ If you set `MOVIE2GIF_HOST_IP` to `192.168.1.50`, open `http://192.168.1.50:8765
 
 The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compose runs the app as a non-root user with a read-only root filesystem and mounts videos read-only. On startup, a separate permissions step updates ownership of the existing movie2gif-data volume for the selected IDs. The volume stores the caption library, previews, and exports. Rebuild with the same build command to pick up updates to the base image and Debian packages.
 
-If you build on the host for a Portainer stack, use the tagged GitHub source as shown below. In the stack, remove the `build` block under `movie2gif` and add `pull_policy: never` under that service. Keep `data-permissions` in the stack.
+For a Portainer stack that uses `movie2gif:local`, run this on the Docker host to build the latest published GitHub release. The command uses `curl` and `python3` to look up its tag.
 
-    docker build --network=host --pull -t movie2gif:local 'https://github.com/bmackalicious/movie2gif.git#v0.0.9'
+    release=$(curl -fsSL https://api.github.com/repos/bmackalicious/movie2gif/releases/latest |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])') &&
+      docker build --pull -t movie2gif:local "https://github.com/bmackalicious/movie2gif.git#$release"
+
+Keep `data-permissions` in the stack. Under `movie2gif`, remove the `build` block and set `pull_policy: never`. Update the stack with **Re-pull image and redeploy** off. If Docker's build network cannot resolve DNS on a Linux host, add `--network=host` to the build command.
 
 The image includes local OCR for supported Latin-script image captions. For other image captions, an extended image needs Tesseract and the relevant language pack. Embedded text captions work directly.
 
