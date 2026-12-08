@@ -9,6 +9,7 @@ const state = {
   videos: [], sample: null, current: null, selected: new Map(), captions: [],
   offset: 0, count: 0, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
   pendingFile: null, importing: false, rendering: false, revision: 0,
+  renderJob: null, cancelling: false,
   exportDefaults: null, exportSettings: {},
 };
 const releaseDate = new Intl.DateTimeFormat(undefined, {
@@ -30,6 +31,7 @@ async function waitForJob(job, onMessage) {
     const progress = await api("/api/jobs/" + job);
     onMessage(progress.message);
     if (progress.state === "done") return progress.result;
+    if (progress.state === "cancelled") return null;
     if (progress.state === "error") throw new Error(progress.message);
     await new Promise((resolve) => setTimeout(resolve, 850));
   }
@@ -298,6 +300,8 @@ function updateActions() {
   const locked = !state.selected.size || state.rendering;
   $("preview").disabled = locked;
   $("export").disabled = locked;
+  $("cancel-render").hidden = !state.renderJob;
+  $("cancel-render").disabled = state.cancelling;
   $("clear-selection").disabled = !state.selected.size;
   const hasMultiple = state.selected.size >= 2;
   fields["continuous-mode"].disabled = !hasMultiple;
@@ -329,6 +333,34 @@ function changeSelection() {
   updateActions();
 }
 
+function confirmLongClip(milliseconds, preview) {
+  const dialog = $("long-clip-dialog");
+  const duration = milliseconds >= 60000 ? time(milliseconds) : milliseconds / 1000 + " seconds";
+  $("long-clip-message").textContent = "This clip is " + duration + " long and may take a while to render.";
+  $("confirm-render").textContent = preview ? "Preview anyway" : "Export anyway";
+  dialog.returnValue = "";
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "continue"), { once: true });
+    dialog.showModal();
+  });
+}
+
+async function cancelRender() {
+  const job = state.renderJob;
+  if (!job || state.cancelling) return;
+  state.cancelling = true;
+  updateActions();
+  message("render-status", "Cancelling clip…");
+  try {
+    await api("/api/jobs/" + job + "/cancel", {});
+  } catch (error) {
+    if (state.renderJob !== job) return;
+    state.cancelling = false;
+    updateActions();
+    message("render-status", error.message, true);
+  }
+}
+
 async function renderClip(preview) {
   if (!state.current || !state.selected.size || state.rendering) return;
   const profile = currentProfile();
@@ -348,7 +380,6 @@ async function renderClip(preview) {
   state.rendering = true;
   updateActions();
   message("render-status", "Preparing clip…");
-  $("download").hidden = true;
   try {
     const body = {
       video_id: state.current.id, captions: [...state.selected.keys()],
@@ -360,8 +391,20 @@ async function renderClip(preview) {
       format: format(), profile, limit_kb: profile === "mms" ? Number(fields.limit.value) : null,
       gif_settings: !preview && gif ? readGifSettings() : null, preview,
     };
-    const { job } = await api("/api/render", body);
-    const result = await waitForJob(job, (text) => message("render-status", text));
+    let request = await api("/api/render", body);
+    while (request.confirm_duration_ms) {
+      if (!await confirmLongClip(request.confirm_duration_ms, preview) || revision !== state.revision) {
+        message("render-status", "");
+        return;
+      }
+      body.confirmed_duration_ms = request.confirm_duration_ms;
+      request = await api("/api/render", body);
+    }
+    $("download").hidden = true;
+    state.renderJob = request.job;
+    updateActions();
+    const result = await waitForJob(request.job, (text) => message("render-status", text));
+    if (!result) return;
     const duration = result.seconds.toFixed(2).replace(/\.?0+$/, "") + " s";
     const cuts = result.segments > 1 ? " · " + result.segments + " segments" : "";
     const framing = body.remove_bars && !result.bars_removed ? " · No black bars detected" : "";
@@ -394,6 +437,8 @@ async function renderClip(preview) {
     message("render-status", error.message, true);
   } finally {
     state.rendering = false;
+    state.renderJob = null;
+    state.cancelling = false;
     updateActions();
   }
 }
@@ -505,6 +550,7 @@ $("reset-export-profile").addEventListener("click", () => {
 });
 $("preview").addEventListener("click", () => renderClip(true));
 $("export").addEventListener("click", () => renderClip(false));
+$("cancel-render").addEventListener("click", cancelRender);
 $("add-video").addEventListener("click", () => {
   resetFile();
   fields.path.value = "";

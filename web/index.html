@@ -152,12 +152,21 @@
       <div class="render-actions">
         <button class="button secondary" type="button" id="preview" disabled><span aria-hidden="true">▷</span> Preview clip</button>
         <button class="button primary" type="button" id="export" disabled>Export GIF <span aria-hidden="true">↗</span></button>
+        <button class="button secondary" type="button" id="cancel-render" hidden>Cancel render</button>
         <p id="render-status" class="status" role="status"></p>
         <a id="download" class="download" hidden></a>
       </div>
     </aside>
   </main>
 
+  <dialog id="long-clip-dialog" aria-labelledby="long-clip-title" aria-describedby="long-clip-message">
+    <div class="dialog-heading"><h2 id="long-clip-title">Render a long clip?</h2></div>
+    <p id="long-clip-message"></p>
+    <form method="dialog" class="dialog-actions long-clip-actions">
+      <button class="button secondary" value="back" autofocus>Go back</button>
+      <button class="button primary" value="continue" id="confirm-render">Continue</button>
+    </form>
+  </dialog>
   <dialog id="import-dialog">
     <form id="import-form">
       <div class="dialog-heading"><div><h2>Add a video</h2><p>Use a file on this PC or a Windows network share.</p></div><button type="button" id="close-dialog" class="button ghost" aria-label="Close">✕</button></div>

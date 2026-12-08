@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -26,6 +26,7 @@ DATA = Path(os.environ.get("MOVIE2GIF_DATA_DIR", media.ROOT / ".movie2gif"))
 EXPORTS = Path(os.environ.get("MOVIE2GIF_EXPORT_DIR", media.ROOT / "exports"))
 CHANGELOG = media.ROOT / "CHANGELOG.md"
 RELEASE_HEADING = re.compile(r"## \[(\d+\.\d+\.\d+)\] - (\S+)")
+LONG_CLIP_MS = 20_000
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
     id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
@@ -164,34 +165,71 @@ class Jobs:
         self.lock = Lock()
         self.items = {}
 
-    def start(self, key, target):
+    def start(self, key, target, *, discard=None):
         with self.lock:
             for job_id, job in list(self.items.items()):
-                if monotonic() - job["updated"] > 3600 and job["state"] in {"done", "error"}:
+                if monotonic() - job["updated"] > 3600 and job["state"] in {"done", "error", "cancelled"}:
                     del self.items[job_id]
                 elif key == job["key"] and job["state"] in {"queued", "running"}:
                     return job_id
             job_id = uuid4().hex
-            self.items[job_id] = {"state": "queued", "message": "Queued…", "key": key, "updated": monotonic()}
-        self.pool.submit(self.run, job_id, target)
+            self.items[job_id] = {"state": "queued", "message": "Queued…", "key": key, "updated": monotonic(),
+                                  "cancel": Event() if discard else None}
+        self.pool.submit(self.run, job_id, target, discard)
         return job_id
 
-    def update(self, job_id, **fields):
+    def cancel_render(self, job_id):
         with self.lock:
-            self.items[job_id].update(fields, updated=monotonic())
+            job = self.items.get(job_id)
+            if not job or job["cancel"] is None:
+                return None
+            if job["state"] == "queued":
+                job["cancel"].set()
+                job.update(state="cancelled", message="Clip cancelled.", updated=monotonic())
+            elif job["state"] == "running":
+                job["cancel"].set()
+                job.update(state="cancelling", message="Cancelling clip…", updated=monotonic())
+            return {"state": job["state"]}
 
-    def run(self, job_id, target):
-        self.update(job_id, state="running", message="Starting…")
+    def run(self, job_id, target, discard):
+        with self.lock:
+            job = self.items.get(job_id)
+            if not job or job["state"] == "cancelled":
+                return
+            cancel = job["cancel"]
+            job.update(state="running", message="Starting…", updated=monotonic())
+
+        def progress(message):
+            with self.lock:
+                if job["state"] == "running":
+                    job.update(message=message, updated=monotonic())
+
+        result = None
         try:
-            result = target(job_id, lambda message: self.update(job_id, message=message))
+            result = target(job_id, progress, cancel)
+        except media.RenderCancelled:
+            outcome = {"state": "cancelled", "message": "Clip cancelled."}
         except (media.MediaError, OSError, ValueError) as error:
-            self.update(job_id, state="error", message=str(error))
+            outcome = {"state": "error", "message": str(error)}
         except Exception:
             import traceback
             traceback.print_exc()
-            self.update(job_id, state="error", message="The operation failed. See the app terminal for details.")
+            outcome = {"state": "error", "message": "The operation failed. See the app terminal for details."}
         else:
-            self.update(job_id, state="done", message="Ready", result=result)
+            outcome = {"state": "done", "message": "Ready", "result": result}
+
+        with self.lock:
+            if cancel is None or not cancel.is_set():
+                job.update(outcome, updated=monotonic())
+                return
+        outcome = {"state": "cancelled", "message": "Clip cancelled."}
+        try:
+            if result is not None:
+                discard(result)
+        except OSError as error:
+            outcome = {"state": "error", "message": f"Could not remove the cancelled clip. {error}"}
+        with self.lock:
+            job.update(outcome, updated=monotonic())
 
     def read(self, job_id):
         with self.lock:
@@ -221,7 +259,7 @@ class MovieApp:
         if type(track_index) is not int:
             raise media.MediaError("Choose a subtitle track to index.")
 
-        def index_video(job_id, progress):
+        def index_video(job_id, progress, _cancel):
             info = media.probe(path)
             track = next((track for track in info["tracks"] if track["index"] == track_index), None)
             if not track:
@@ -289,19 +327,28 @@ class MovieApp:
                    "ranges": ranges, "aspect": aspect, "remove_bars": remove_bars}
         path = media.source_path(video["path"])
         assert_same_file(path, video)
+        if not ranges:
+            raise media.MediaError("The selected captions are outside the video.")
+        duration_ms = sum(end - start for start, end in ranges)
+        if duration_ms > LONG_CLIP_MS and body.get("confirmed_duration_ms") != duration_ms:
+            return {"confirm_duration_ms": duration_ms}
 
-        def render(job_id, progress):
+        group = "preview" if preview else "export"
+        folder = self.previews if preview else self.exports
+
+        def render(job_id, progress, cancel):
             assert_same_file(path, video)
-            group = "preview" if preview else "export"
-            folder = self.previews if preview else self.exports
             stem = re.sub(r"[^\w-]+", "-", video["title"], flags=re.ASCII).strip("-")[:50] or "clip"
             name = f"{stem}-{job_id[:12]}.{extension}"
-            data = media.render_clip(path, video["picture"], captions, style, options, folder / name, progress)
+            data = media.render_clip(path, video["picture"], captions, style, options, folder / name, progress, cancel=cancel)
             return data | {"url": f"/files/{group}/{name}", "filename": name, "format": extension}
+
+        def discard(result):
+            (folder / result["filename"]).unlink(missing_ok=True)
 
         key = ("render", video_id, tuple(selected_ids), tuple(ranges), font, size, position,
                aspect, remove_bars, extension, limit, tuple(gif.items()) if gif else (), preview)
-        return self.jobs.start(key, render)
+        return {"job": self.jobs.start(key, render, discard=discard)}
 
 
 class LocalHandler(BaseHTTPRequestHandler):
@@ -419,9 +466,15 @@ class LocalHandler(BaseHTTPRequestHandler):
                 raise media.MediaError("Invalid request.")
             if self.path == "/api/probe":
                 self.json_response(media.probe(media.source_path(body.get("path"))))
-            elif self.path in ("/api/import", "/api/render"):
-                start = self.app.begin_import if self.path == "/api/import" else self.app.begin_render
-                self.json_response({"job": start(body)}, HTTPStatus.ACCEPTED)
+            elif self.path == "/api/import":
+                self.json_response({"job": self.app.begin_import(body)}, HTTPStatus.ACCEPTED)
+            elif self.path == "/api/render":
+                result = self.app.begin_render(body)
+                self.json_response(result, HTTPStatus.ACCEPTED if "job" in result else HTTPStatus.OK)
+            elif match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})/cancel", self.path):
+                result = self.app.jobs.cancel_render(match[1])
+                self.json_response(result or {"error": "This render is unavailable."},
+                                   HTTPStatus.OK if result else HTTPStatus.NOT_FOUND)
             else:
                 self.json_response({"error": "Page not found."}, HTTPStatus.NOT_FOUND)
         except (media.MediaError, ValueError, OSError) as error:

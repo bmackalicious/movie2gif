@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 
 ROOT = Path(__file__).resolve().parent
@@ -36,6 +37,15 @@ SUBTITLE_TAG = re.compile(r"</?(?:b|i|u|s|font)(?:\s[^>]*)?>|{\\[^}]*}", re.IGNO
 
 class MediaError(Exception):
     """An error the UI can show as-is."""
+
+
+class RenderCancelled(Exception):
+    """The user stopped a preview or export."""
+
+
+def check_cancelled(cancel):
+    if cancel is not None and cancel.is_set():
+        raise RenderCancelled
 
 
 def gif_settings(profile, overrides):
@@ -79,24 +89,42 @@ def available_tools():
     }
 
 
-def run(name, arguments, *, cwd=None, timeout=1800, env=None):
+def run(name, arguments, *, cwd=None, timeout=1800, env=None, cancel=None):
+    check_cancelled(cancel)
     executable = tool(name)
     if not executable:
         raise MediaError(f"{name} is missing. Run setup.ps1 from the project folder.")
     try:
-        result = subprocess.run(
-            [executable, *map(str, arguments)], cwd=cwd, env=env, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+        with subprocess.Popen(
+            [executable, *map(str, arguments)], cwd=cwd, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        ) as process:
+            deadline = monotonic() + timeout
+            try:
+                while True:
+                    check_cancelled(cancel)
+                    remaining = max(0, deadline - monotonic())
+                    try:
+                        stdout, stderr = process.communicate(timeout=min(0.25, remaining) if cancel else remaining)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if monotonic() >= deadline:
+                            raise
+            except BaseException:
+                process.kill()
+                process.communicate()
+                raise
     except subprocess.TimeoutExpired as error:
         raise MediaError(f"{name} timed out. Try a shorter clip or reopen the source video.") from error
     except OSError as error:
         raise MediaError(f"Could not launch {name}. {error}") from error
-    if result.returncode:
-        message = (result.stderr.strip() or result.stdout.strip()).splitlines()
+    check_cancelled(cancel)
+    if process.returncode:
+        message = (stderr.strip() or stdout.strip()).splitlines()
         raise MediaError(f"{name} could not complete the operation. " + " ".join(message[-3:])[:500])
-    return result.stdout
+    return stdout
 
 
 def source_path(value):
@@ -298,12 +326,12 @@ def window_input(path, start, end):
             "-protocol_whitelist", "file,crypto,data", "-i", path]
 
 
-def render_source(path, picture):
+def render_source(path, picture, *, cancel=None):
     metadata = json.loads(run("ffprobe", [
         "-v", "error", "-protocol_whitelist", "file,crypto,data",
         "-show_entries", "stream=index,codec_type,width,height,sample_aspect_ratio:stream_side_data=rotation",
         "-of", "json", path,
-    ], timeout=75))
+    ], timeout=75, cancel=cancel))
     streams = metadata.get("streams", [])
     stream = next((item for item in streams if item["index"] == picture), None)
     if not stream or not stream.get("width") or not stream.get("height"):
@@ -317,7 +345,7 @@ def render_source(path, picture):
     return width, height, sar, any(item["codec_type"] == "audio" for item in streams)
 
 
-def detect_borders(path, picture, ranges, width, height):
+def detect_borders(path, picture, ranges, width, height, *, cancel=None):
     total = sum(end - start for start, end in ranges)
     windows = set()
     for fraction in (0.18, 0.5, 0.82):
@@ -336,7 +364,7 @@ def detect_borders(path, picture, ranges, width, height):
             "-map", f"0:{picture}", "-an",
             "-vf", "cropdetect=limit=0.094:round=2:skip=0,metadata=mode=print:file=-",
             "-f", "null", "-",
-        ], timeout=60)
+        ], timeout=60, cancel=cancel)
         candidates = re.findall(
             r"lavfi\.cropdetect\.w=(\d+)\s+lavfi\.cropdetect\.h=(\d+)\s+"
             r"lavfi\.cropdetect\.x=(\d+)\s+lavfi\.cropdetect\.y=(\d+)", values,
@@ -351,12 +379,12 @@ def detect_borders(path, picture, ranges, width, height):
     return (width - 2 * x, height - 2 * y, x, y) if max(x, y) >= 4 else None
 
 
-def frame_crop(path, picture, ranges, geometry, options, progress):
+def frame_crop(path, picture, ranges, geometry, options, progress, *, cancel=None):
     width, height, sar, _ = geometry
     box = None
     if options.get("remove_bars"):
         progress("Checking the selected footage for black bars…")
-        box = detect_borders(path, picture, ranges, width, height)
+        box = detect_borders(path, picture, ranges, width, height, cancel=cancel)
     filters = []
     if box:
         width, height, x, y = box
@@ -377,7 +405,7 @@ def scale_filter(edge):
     return f"scale='{width}':'{height}':flags=lanczos,setsar=1"
 
 
-def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress):
+def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress, *, cancel=None):
     playlist = ["ffconcat version 1.0"]
     lengths = []
     for index, (start, end) in enumerate(ranges, 1):
@@ -397,7 +425,7 @@ def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, prog
             arguments += ["-map", "0:a:0", "-af", "apad", "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000"]
         else:
             arguments.append("-an")
-        run("ffmpeg", [*arguments, filename], cwd=directory)
+        run("ffmpeg", [*arguments, filename], cwd=directory, cancel=cancel)
         playlist.extend((f"file {filename}", f"duration {duration:.6f}"))
         lengths.append(duration * 1000)
     (directory / "montage.ffconcat").write_text("\n".join(playlist) + "\n", encoding="ascii")
@@ -427,14 +455,14 @@ def rebase_captions(captions, ranges, lengths):
     return rebased
 
 
-def render_clip(path, picture, captions, style, options, output, progress):
+def render_clip(path, picture, captions, style, options, output, progress, *, cancel=None):
     ranges = options.get("ranges")
     if ranges is None:
         ranges = clip_ranges(captions, (), 0, 0, "continuous", 0)
     if not ranges:
         raise MediaError("The selected captions are outside the video.")
-    geometry = render_source(path, picture)
-    crop, display_ratio, found_bars = frame_crop(path, picture, ranges, geometry, options, progress)
+    geometry = render_source(path, picture, cancel=cancel)
+    crop, display_ratio, found_bars = frame_crop(path, picture, ranges, geometry, options, progress, cancel=cancel)
     extension = options["format"]
     cap = options["cap"]
     settings = None
@@ -456,7 +484,7 @@ def render_clip(path, picture, captions, style, options, output, progress):
             montage_fps = max(MONTAGE_FPS, settings["fps"]) if settings else MONTAGE_FPS
             source, lengths = montage_input(
                 path, picture, ranges, crop, geometry[3] and extension != "gif",
-                montage_edge, montage_fps, directory, progress,
+                montage_edge, montage_fps, directory, progress, cancel=cancel,
             )
             picture = 0
             crop = []
@@ -495,13 +523,14 @@ def render_clip(path, picture, captions, style, options, output, progress):
                                   "-bufsize", f"{video_rate * 2}k", "-b:a", f"{audio_rate}k"]
                 else:
                     arguments += ["-crf", "24" if options["preview"] else "20", "-b:a", "128k"]
-            run("ffmpeg", [*arguments, candidate], cwd=directory)
+            run("ffmpeg", [*arguments, candidate], cwd=directory, cancel=cancel)
             size = candidate.stat().st_size
             if size and (not cap or size <= cap):
                 result = {"bytes": size, "seconds": duration, "segments": len(ranges), "bars_removed": found_bars}
                 if settings:
-                    width, height, _, _ = render_source(candidate, 0)
+                    width, height, _, _ = render_source(candidate, 0, cancel=cancel)
                     result["gif"] = {"width": width, "height": height, "fps": fps, "colors": colors}
+                check_cancelled(cancel)
                 candidate.replace(output)
                 return result
     raise MediaError("The selected clip could not fit the MMS size limit. Select a shorter span or raise the limit.")

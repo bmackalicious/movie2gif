@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.0.6] - 2026-12-08T13:39:00-05:00
+
+- Confirm before previewing or exporting clips longer than 20 seconds.
+- Cancel a preview or export in progress.
+
 ## [0.0.5] - 2026-12-08T13:08:31-05:00
 
 - Run Movie to GIF in a slim Debian container with local caption recognition, a read-only video mount, and persistent exports.
