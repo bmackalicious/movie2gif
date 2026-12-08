@@ -1,0 +1,422 @@
+"""Local caption library and clip editor. Start with: python movie2gif.py"""
+
+from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+import os
+import mimetypes
+from pathlib import Path
+import re
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+import webbrowser
+
+import media
+
+
+STATIC = media.ROOT / "web"
+DATA = media.ROOT / ".movie2gif"
+CHANGELOG = media.ROOT / "CHANGELOG.md"
+RELEASE_HEADING = re.compile(r"## \[(\d+\.\d+\.\d+)\] - (\S+)")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS videos (
+    id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+    size INTEGER NOT NULL, modified INTEGER NOT NULL, duration REAL NOT NULL,
+    picture INTEGER NOT NULL, track TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS captions (
+    id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL, fragments TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS captions_timeline ON captions (video_id, start, id);
+CREATE VIRTUAL TABLE IF NOT EXISTS caption_search USING fts5(
+    text, content='captions', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS captions_insert AFTER INSERT ON captions BEGIN
+    INSERT INTO caption_search(rowid,text) VALUES (new.id,new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS captions_delete AFTER DELETE ON captions BEGIN
+    INSERT INTO caption_search(caption_search,rowid,text) VALUES ('delete',old.id,old.text);
+END;
+"""
+
+
+def release_history():
+    releases = []
+    for line in CHANGELOG.read_text(encoding="utf-8").splitlines():
+        if heading := RELEASE_HEADING.fullmatch(line):
+            version, timestamp = heading.groups()
+            releases.append({"version": version, "timestamp": timestamp, "changes": []})
+        elif releases and line.startswith("- "):
+            releases[-1]["changes"].append(line[2:])
+    return releases
+
+
+class Library:
+    def __init__(self, folder):
+        self.path = folder / "library.sqlite3"
+        folder.mkdir(parents=True, exist_ok=True)
+        with self.connection() as db:
+            db.execute("PRAGMA journal_mode = WAL")
+            db.executescript(SCHEMA)
+
+    @contextmanager
+    def connection(self):
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def listing(self):
+        with self.connection() as db:
+            rows = db.execute("""
+                SELECT v.id, v.title, v.path, v.duration, v.track, COUNT(c.id) AS cue_count
+                FROM videos v LEFT JOIN captions c ON c.video_id = v.id
+                GROUP BY v.id ORDER BY v.title COLLATE NOCASE, v.id
+            """).fetchall()
+        return [dict(row) | {"track": json.loads(row["track"])} for row in rows]
+
+    def index_video(self, info, track, groups):
+        with self.connection() as db:
+            row = db.execute("""
+                INSERT INTO videos (path,title,size,modified,duration,picture,track)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(path) DO UPDATE SET title=excluded.title,size=excluded.size,
+                    modified=excluded.modified,duration=excluded.duration,
+                    picture=excluded.picture,track=excluded.track
+                RETURNING id
+            """, (info["path"], info["title"], info["size"], info["modified"],
+                  info["duration"], info["picture"], json.dumps(track))).fetchone()
+            video_id = row["id"]
+            db.execute("DELETE FROM captions WHERE video_id=?", (video_id,))
+            db.executemany("""
+                INSERT INTO captions (video_id,start,end,text,fragments) VALUES (?,?,?,?,?)
+            """, [(video_id, group[0]["start"], max(cue["end"] for cue in group),
+                   " ".join(" ".join(cue["text"].split()) for cue in group),
+                   json.dumps(group, ensure_ascii=False)) for group in groups])
+        return {"video_id": video_id, "cue_count": len(groups)}
+
+    def search(self, query):
+        words = re.findall(r"[^\W_]+", query[:240])
+        if not words:
+            return []
+        phrase = '"' + " ".join(words) + '"'
+        with self.connection() as db:
+            rows = db.execute("""
+                SELECT c.id, c.video_id, c.start, c.end, c.text, v.title
+                FROM caption_search
+                JOIN captions c ON c.id=caption_search.rowid JOIN videos v ON v.id=c.video_id
+                WHERE caption_search MATCH ? ORDER BY rank, v.id, c.start LIMIT 200
+            """, (phrase,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def timeline(self, video_id, offset, focus):
+        with self.connection() as db:
+            if focus is not None:
+                row = db.execute("SELECT start,id FROM captions WHERE video_id=? AND id=?", (video_id, focus)).fetchone()
+                if row:
+                    previous = db.execute("""
+                        SELECT COUNT(*) FROM captions WHERE video_id=? AND (start,id)<(?,?)
+                    """, (video_id, row["start"], row["id"])).fetchone()[0]
+                    offset = (previous // 100) * 100
+            rows = db.execute("""
+                SELECT id, start, end, text FROM captions WHERE video_id=?
+                ORDER BY start,id LIMIT 100 OFFSET ?
+            """, (video_id, offset)).fetchall()
+            count = db.execute("SELECT COUNT(*) FROM captions WHERE video_id=?", (video_id,)).fetchone()[0]
+        return {"offset": offset, "count": count, "captions": [dict(row) for row in rows]}
+
+    def selection(self, video_id, ids):
+        with self.connection() as db:
+            video = db.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
+            rows = db.execute("""
+                SELECT c.fragments FROM captions c JOIN json_each(?) a ON c.id=a.value
+                WHERE c.video_id=? ORDER BY c.start, c.id
+            """, (json.dumps(ids), video_id)).fetchall()
+        if not video or len(rows) != len(ids):
+            raise media.MediaError("Some selected captions are no longer available. Reopen this video and select them again.")
+        return dict(video), [cue for row in rows for cue in json.loads(row["fragments"])]
+
+
+class Jobs:
+    def __init__(self):
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="movie")
+        self.lock = Lock()
+        self.items = {}
+
+    def start(self, key, target):
+        with self.lock:
+            for job_id, job in list(self.items.items()):
+                if monotonic() - job["updated"] > 3600 and job["state"] in {"done", "error"}:
+                    del self.items[job_id]
+                elif key == job["key"] and job["state"] in {"queued", "running"}:
+                    return job_id
+            job_id = uuid4().hex
+            self.items[job_id] = {"state": "queued", "message": "Queued…", "key": key, "updated": monotonic()}
+        self.pool.submit(self.run, job_id, target)
+        return job_id
+
+    def update(self, job_id, **fields):
+        with self.lock:
+            self.items[job_id].update(fields, updated=monotonic())
+
+    def run(self, job_id, target):
+        self.update(job_id, state="running", message="Starting…")
+        try:
+            result = target(job_id, lambda message: self.update(job_id, message=message))
+        except (media.MediaError, OSError, ValueError) as error:
+            self.update(job_id, state="error", message=str(error))
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            self.update(job_id, state="error", message="The operation failed. See the app terminal for details.")
+        else:
+            self.update(job_id, state="done", message="Ready", result=result)
+
+    def read(self, job_id):
+        with self.lock:
+            job = self.items.get(job_id)
+            return {name: job[name] for name in ("state", "message", "result") if name in job} if job else None
+
+
+def assert_same_file(path, info):
+    stat = path.stat()
+    if (stat.st_size, stat.st_mtime_ns) != (info["size"], info["modified"]):
+        raise media.MediaError("The source video changed. Add it again to update its captions.")
+
+
+class MovieApp:
+    def __init__(self, folder):
+        self.library = Library(folder)
+        self.jobs = Jobs()
+        self.previews = folder / "previews"
+        self.scratch = folder / "work"
+        self.exports = media.ROOT / "exports"
+        for path in (self.previews, self.scratch, self.exports):
+            path.mkdir(parents=True, exist_ok=True)
+
+    def begin_import(self, body):
+        path = media.source_path(body.get("path"))
+        track_index = body.get("track")
+        if type(track_index) is not int:
+            raise media.MediaError("Choose a subtitle track to index.")
+
+        def index_video(job_id, progress):
+            info = media.probe(path)
+            track = next((track for track in info["tracks"] if track["index"] == track_index), None)
+            if not track:
+                raise media.MediaError("This track is no longer available. Check the file again.")
+            with TemporaryDirectory(dir=self.scratch) as folder:
+                groups = media.extract_captions(path, track, Path(folder), progress)
+            assert_same_file(path, info)
+            progress("Saving the searchable captions…")
+            indexed = self.library.index_video(info, track, groups)
+            poster_time = min(60, info["duration"] * 0.15)
+            poster = self.previews / f"video-{indexed['video_id']}.jpg"
+            try:
+                media.run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                                    "-ss", poster_time, "-protocol_whitelist", "file,crypto,data",
+                                    "-i", path, "-map", f"0:{info['picture']}", "-frames:v", "1",
+                                    "-vf", "scale=960:-2", "-q:v", "3", poster], timeout=45)
+            except media.MediaError:
+                pass
+            return indexed
+
+        return self.jobs.start(("import", str(path)), index_video)
+
+    def begin_render(self, body):
+        ids = body.get("captions")
+        video_id = body.get("video_id")
+        if type(video_id) is not int or not isinstance(ids, list) or not ids or len(ids) > 10000 or any(type(item) is not int for item in ids):
+            raise media.MediaError("Select at least one caption from the open video.")
+        video, captions = self.library.selection(video_id, sorted(set(ids)))
+        preview = body.get("preview") is True
+        extension = "mp4" if preview else body.get("format")
+        if extension not in ("mp4", "gif"):
+            raise media.MediaError("Choose GIF or MP4.")
+        limit = None if preview else body.get("limit_kb")
+        if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or not 1 <= limit <= 100000):
+            raise media.MediaError("The MMS limit must be between 1 and 100,000 KB.")
+        font, size, position = (body.get(key) for key in ("font", "size", "position"))
+        if font not in media.FONTS or type(size) is not int or not 14 <= size <= 72 or not isinstance(position, str) or position not in media.ALIGNMENT:
+            raise media.MediaError("Choose a font, size from 14 to 72, and caption placement.")
+        style = {"font": font, "size": size, "position": position}
+        options = {"format": extension, "cap": round(limit * 1000) if limit else None, "preview": preview}
+        path = media.source_path(video["path"])
+        assert_same_file(path, video)
+
+        def render(job_id, progress):
+            assert_same_file(path, video)
+            group = "preview" if preview else "export"
+            folder = self.previews if preview else self.exports
+            stem = re.sub(r"[^\w-]+", "-", video["title"], flags=re.ASCII).strip("-")[:50] or "clip"
+            name = f"{stem}-{job_id[:12]}.{extension}"
+            data = media.render_clip(path, video["picture"], captions, style, options, folder / name, progress)
+            return data | {"url": f"/files/{group}/{name}", "filename": name, "format": extension}
+
+        key = ("render", video_id, tuple(sorted(set(ids))), font, size, position, extension, limit, preview)
+        return self.jobs.start(key, render)
+
+
+class LocalHandler(BaseHTTPRequestHandler):
+    server_version = "Movie2GIF"
+
+    @property
+    def app(self):
+        return self.server.app
+
+    def valid_request(self):
+        allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host") in allowed and (not origin or origin in {f"http://{host}" for host in allowed})
+
+    def json_response(self, value, status=HTTPStatus.OK):
+        content = json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_file(self, path):
+        if not path.is_file():
+            self.json_response({"error": "File not found."}, HTTPStatus.NOT_FOUND)
+            return
+        with path.open("rb") as content:
+            total = path.stat().st_size
+            start, end = 0, total - 1
+            requested = self.headers.get("Range")
+            if requested:
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
+                if match and (match[1] or match[2]):
+                    start = int(match[1]) if match[1] else max(0, total - int(match[2]))
+                    if match[1] and match[2]:
+                        end = min(end, int(match[2]))
+                if not match or not (match[1] or match[2]) or start > end:
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.end_headers()
+                    return
+            self.send_response(HTTPStatus.PARTIAL_CONTENT if requested else HTTPStatus.OK)
+            if requested:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            content.seek(start)
+            remaining = end - start + 1
+            while remaining:
+                chunk = content.read(min(remaining, 1024 * 256))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def do_GET(self):
+        try:
+            self.get_resource()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except (media.MediaError, ValueError) as error:
+            self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+
+    def get_resource(self):
+        if not self.valid_request():
+            self.json_response({"error": "Open the app on this PC."}, HTTPStatus.FORBIDDEN)
+            return
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        args = parse_qs(parsed.query)
+        if path in ("/", "/styles.css", "/app.js"):
+            self.send_file(STATIC / ("index.html" if path == "/" else path[1:]))
+        elif path == "/api/state":
+            videos = self.app.library.listing()
+            for video in videos:
+                name = f"video-{video['id']}.jpg"
+                video["poster"] = f"/files/preview/{name}" if (self.app.previews / name).is_file() else None
+            sample_setting = os.environ.get("MOVIE2GIF_SAMPLE")
+            sample = Path(sample_setting) if sample_setting else None
+            self.json_response({"videos": videos, "tools": media.available_tools(),
+                                "fonts": media.FONTS,
+                                "sample": str(sample) if sample and sample.is_absolute() and sample.is_file() else None,
+                                "releases": release_history()})
+        elif path == "/api/search":
+            self.json_response(self.app.library.search(args.get("q", [""])[0]))
+        elif match := re.fullmatch(r"/api/videos/(\d+)/captions", path):
+            offset = max(0, int(args.get("offset", [0])[0]))
+            focus = int(args["focus"][0]) if "focus" in args else None
+            self.json_response(self.app.library.timeline(int(match[1]), offset, focus))
+        elif match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})", path):
+            job = self.app.jobs.read(match[1])
+            self.json_response(job or {"error": "This job has expired."}, HTTPStatus.OK if job else HTTPStatus.NOT_FOUND)
+        elif match := re.fullmatch(r"/files/(preview|export)/([\w-]+\.(?:mp4|gif|jpg))", path, flags=re.ASCII):
+            folder = self.app.previews if match[1] == "preview" else self.app.exports
+            self.send_file(folder / match[2])
+        else:
+            self.json_response({"error": "Page not found."}, HTTPStatus.NOT_FOUND)
+
+    def do_POST(self):
+        if not self.valid_request():
+            self.json_response({"error": "Open the app on this PC."}, HTTPStatus.FORBIDDEN)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= 150000 or self.headers.get_content_type() != "application/json":
+                raise media.MediaError("The request should specify a video or a caption selection.")
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise media.MediaError("Invalid request.")
+            if self.path == "/api/probe":
+                self.json_response(media.probe(media.source_path(body.get("path"))))
+            elif self.path in ("/api/import", "/api/render"):
+                start = self.app.begin_import if self.path == "/api/import" else self.app.begin_render
+                self.json_response({"job": start(body)}, HTTPStatus.ACCEPTED)
+            else:
+                self.json_response({"error": "Page not found."}, HTTPStatus.NOT_FOUND)
+        except (media.MediaError, ValueError, OSError) as error:
+            self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+
+    def log_message(self, format, *args):
+        # Job polling and video seeks are routine. Report request errors only.
+        status = str(args[1]) if len(args) > 1 else ""
+        if status.startswith("5"):
+            super().log_message(format, *args)
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open", action="store_true", help="Open the app in the default browser")
+    settings = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", settings.port), LocalHandler) as server:
+        server.app = MovieApp(DATA)
+        url = f"http://127.0.0.1:{server.server_port}"
+        print(f"Movie to GIF is running at {url}", flush=True)
+        if settings.open:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.app.jobs.pool.shutdown(cancel_futures=True)
+
+
+if __name__ == "__main__":
+    main()

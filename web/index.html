@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie to GIF</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="/" aria-label="Movie to GIF home"><span class="brand-icon" aria-hidden="true"><i></i></span>Movie to GIF</a>
+    <div class="header-actions">
+      <span class="local"><i></i> On this PC</span>
+      <button type="button" class="button ghost changelog-trigger" id="show-changelog">Changelog<span id="current-version" hidden></span></button>
+      <button type="button" class="button primary" id="add-video"><span aria-hidden="true">＋</span> Add video</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar library" aria-label="Video library">
+      <div class="panel-heading"><div><h2>Library</h2><p id="library-count">No videos</p></div><span class="small-icon" aria-hidden="true">▤</span></div>
+      <form id="search-form" class="search-form" role="search">
+        <label for="search" class="sr-only">Search captions across the library</label>
+        <span class="search-icon" aria-hidden="true"></span>
+        <input id="search" type="search" maxlength="240" placeholder="Search captions…" autocomplete="off">
+      </form>
+      <div id="library-message" class="notice" hidden></div>
+      <div id="videos" class="video-list"></div>
+      <section id="search-results" class="search-results" aria-label="Search results" hidden>
+        <div class="list-label" id="result-count"></div>
+        <div id="results"></div>
+      </section>
+    </aside>
+
+    <section class="editor" aria-label="Clip editor">
+      <div class="editor-heading">
+        <div><p class="kicker">CLIP EDITOR</p><h1 id="movie-title">Make a clip</h1><p id="movie-meta" class="subline">Add a video to start selecting captions.</p></div>
+        <span id="range" class="time-chip" hidden></span>
+      </div>
+      <div class="viewer">
+        <div id="viewer-placeholder" class="viewer-placeholder">
+          <div class="play-marker" aria-hidden="true"></div>
+          <p id="viewer-text">Clip preview</p>
+        </div>
+        <img id="poster" class="poster" alt="" hidden>
+        <video id="player" controls playsinline preload="metadata" hidden></video>
+        <span class="viewer-label" id="viewer-status" hidden>Source frame</span>
+      </div>
+      <div class="caption-panel">
+        <div class="caption-heading">
+          <div><h2>Captions</h2><p id="caption-summary">Select the lines you want on screen.</p></div>
+          <button type="button" class="button ghost" id="clear-selection" disabled>Clear</button>
+        </div>
+        <div id="caption-list" class="caption-list">
+          <p class="empty-text">Captions will appear here after a video is indexed.</p>
+        </div>
+        <nav id="pagination" class="pagination" aria-label="Caption pages" hidden>
+          <button class="button ghost" type="button" id="prev">‹ Previous</button>
+          <span id="page-range"></span>
+          <button class="button ghost" type="button" id="next">Next ›</button>
+        </nav>
+      </div>
+    </section>
+
+    <aside class="sidebar settings" aria-label="Caption and export settings">
+      <div class="panel-heading"><div><h2>Clip settings</h2><p>Style and export</p></div><span class="small-icon" aria-hidden="true">☷</span></div>
+      <fieldset>
+        <legend>Caption style</legend>
+        <label for="font">Font</label>
+        <select id="font"><option>Arial</option></select>
+        <label for="size">Size</label>
+        <div class="input-unit"><input id="size" type="number" min="14" max="72" step="1" value="34"><span>px</span></div>
+        <label for="position">Placement</label>
+        <select id="position"><option value="top">Top</option><option value="middle">Middle</option><option value="bottom" selected>Bottom</option></select>
+      </fieldset>
+      <fieldset class="export-fields">
+        <legend>Export</legend>
+        <div class="segmented" aria-label="Export format">
+          <label><input type="radio" name="format" value="gif" checked><span>GIF</span></label>
+          <label><input type="radio" name="format" value="mp4"><span>MP4</span></label>
+        </div>
+        <label class="check-row"><input id="mms" type="checkbox"> MMS size limit</label>
+        <div id="mms-field" hidden>
+          <label for="limit">Maximum file size</label>
+          <div class="input-unit"><input id="limit" type="number" min="1" max="100000" step="1" value="300"><span>KB</span></div>
+        </div>
+      </fieldset>
+      <div class="render-actions">
+        <button class="button secondary" type="button" id="preview" disabled><span aria-hidden="true">▷</span> Preview clip</button>
+        <button class="button primary" type="button" id="export" disabled>Export GIF <span aria-hidden="true">↗</span></button>
+        <p id="render-status" class="status" role="status"></p>
+        <a id="download" class="download" hidden></a>
+      </div>
+    </aside>
+  </main>
+
+  <dialog id="import-dialog">
+    <form id="import-form">
+      <div class="dialog-heading"><div><h2>Add a video</h2><p>Use a file on this PC or a Windows network share.</p></div><button type="button" id="close-dialog" class="button ghost" aria-label="Close">✕</button></div>
+      <label for="path">Video file path</label>
+      <div class="path-row"><input id="path" placeholder="C:\Videos\movie.mkv" autocomplete="off" required><button id="probe" class="button secondary" type="button">Check file</button></div>
+      <button class="button text-button" type="button" id="use-sample" hidden>Use configured sample</button>
+      <div id="track-fields" hidden>
+        <label for="track">Subtitle track</label>
+        <select id="track"></select>
+        <p id="track-note" class="subline"></p>
+      </div>
+      <p id="import-status" class="status" role="status"></p>
+      <div class="dialog-actions"><button class="button primary" type="submit" id="index-video" disabled>Index captions</button></div>
+    </form>
+  </dialog>
+  <dialog id="changelog-dialog" aria-labelledby="changelog-title">
+    <div class="dialog-heading">
+      <h2 id="changelog-title">Changelog</h2>
+      <button type="button" id="close-changelog" class="button ghost" aria-label="Close changelog">✕</button>
+    </div>
+    <div id="release-history" class="release-history"></div>
+  </dialog>
+</body>
+</html>

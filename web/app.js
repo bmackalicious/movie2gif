@@ -1,0 +1,423 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const fields = Object.fromEntries(["search", "font", "size", "position", "mms", "limit", "path", "track"].map((id) => [id, $(id)]));
+const state = {
+  videos: [], sample: null, current: null, selected: new Map(), captions: [],
+  offset: 0, count: 0, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
+  pendingFile: null, importing: false, rendering: false, revision: 0,
+};
+const releaseDate = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || "The app could not finish the request.");
+  return payload;
+}
+
+async function waitForJob(job, onMessage) {
+  for (;;) {
+    const progress = await api("/api/jobs/" + job);
+    onMessage(progress.message);
+    if (progress.state === "done") return progress.result;
+    if (progress.state === "error") throw new Error(progress.message);
+    await new Promise((resolve) => setTimeout(resolve, 850));
+  }
+}
+
+function create(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function message(id, text, error = false) {
+  $(id).classList.toggle("error", error);
+  $(id).textContent = text;
+}
+
+function time(milliseconds, fraction = false) {
+  const minutes = Math.floor(milliseconds / 60000);
+  const hours = Math.floor(minutes / 60);
+  const seconds = Math.floor(milliseconds / 1000) % 60;
+  const pad = (value) => String(value).padStart(2, "0");
+  const whole = (hours ? hours + ":" : "") + pad(minutes % 60) + ":" + pad(seconds);
+  return whole + (fraction ? "." + Math.floor((milliseconds % 1000) / 100) : "");
+}
+
+function showSourceFrame() {
+  const player = $("player");
+  player.pause();
+  player.hidden = true;
+  if (player.hasAttribute("src")) {
+    player.removeAttribute("src");
+    player.load();
+  }
+  const poster = state.current?.poster;
+  $("poster").hidden = !poster;
+  if (poster) $("poster").src = poster;
+  else $("poster").removeAttribute("src");
+  $("viewer-placeholder").hidden = Boolean(poster);
+  $("viewer-status").hidden = !poster;
+}
+
+function renderLibrary() {
+  const library = $("videos");
+  library.replaceChildren();
+  const count = state.videos.length;
+  $("library-count").textContent = count ? count + (count === 1 ? " video" : " videos") : "No videos";
+  if (!count) library.append(create("p", "empty-text", "Add a video to make its captions searchable."));
+  for (const video of state.videos) {
+    const row = create("button", "video-row");
+    row.type = "button";
+    if (video.id === state.current?.id) {
+      row.classList.add("active");
+      row.setAttribute("aria-current", "true");
+    }
+    const thumb = create("span", "video-thumb");
+    if (video.poster) {
+      const image = create("img");
+      image.src = video.poster;
+      image.alt = "";
+      thumb.append(image);
+    } else {
+      thumb.textContent = "▷";
+      thumb.setAttribute("aria-hidden", "true");
+    }
+    const label = create("span");
+    label.append(create("strong", "", video.title), create("small", "", video.cue_count.toLocaleString() + " captions"));
+    row.append(thumb, label);
+    row.title = video.path;
+    row.addEventListener("click", () => openVideo(video.id));
+    library.append(row);
+  }
+}
+
+async function loadLibrary() {
+  const payload = await api("/api/state");
+  state.videos = payload.videos;
+  state.sample = payload.sample;
+  $("use-sample").hidden = !state.sample;
+  $("library-message").hidden = payload.tools.ffmpeg && payload.tools.ffprobe;
+  $("library-message").textContent = "Media tools are missing. Run setup.ps1 from the project folder.";
+  const font = fields.font.value;
+  fields.font.replaceChildren(...payload.fonts.map((name) => new Option(name, name)));
+  if (payload.fonts.includes(font)) fields.font.value = font;
+  showReleaseHistory(payload.releases);
+  renderLibrary();
+}
+
+function showReleaseHistory(releases) {
+  const history = $("release-history");
+  history.replaceChildren();
+  const version = $("current-version");
+  version.hidden = !releases.length;
+  version.textContent = releases[0] ? releases[0].version : "";
+  for (const release of releases) {
+    const article = create("article", "release");
+    const date = new Date(release.timestamp);
+    const timestamp = create("time", "", Number.isNaN(date.getTime()) ? release.timestamp : releaseDate.format(date));
+    timestamp.dateTime = release.timestamp;
+    const header = create("div", "release-heading");
+    header.append(create("h3", "", release.version), timestamp);
+    const changes = create("ul");
+    for (const change of release.changes) changes.append(create("li", "", change));
+    article.append(header, changes);
+    history.append(article);
+  }
+}
+
+async function searchLibrary() {
+  const query = fields.search.value.trim();
+  const token = ++state.searchRequest;
+  $("search-results").hidden = !query;
+  if (!query) return;
+  $("result-count").textContent = "Searching…";
+  $("results").replaceChildren();
+  try {
+    const results = await api("/api/search?q=" + encodeURIComponent(query));
+    if (token !== state.searchRequest) return;
+    $("result-count").textContent = results.length === 200 ? "First 200 matches"
+      : results.length + (results.length === 1 ? " match" : " matches");
+    if (!results.length) $("results").append(create("p", "empty-text", "No captions match that phrase."));
+    for (const hit of results) {
+      const row = create("button", "result-row");
+      row.type = "button";
+      row.append(create("strong", "", hit.text), create("small", "", hit.title + " · " + time(hit.start)));
+      row.addEventListener("click", () => openVideo(hit.video_id, hit.id));
+      $("results").append(row);
+    }
+  } catch (error) {
+    if (token === state.searchRequest) $("result-count").textContent = error.message;
+  }
+}
+
+async function openVideo(id, focus = null, refresh = false) {
+  const video = state.videos.find((item) => item.id === id);
+  if (!video) return;
+  const same = state.current?.id === id;
+  if (!same || refresh) {
+    state.current = video;
+    state.selected.clear();
+    state.captions = [];
+    $("caption-list").replaceChildren();
+    $("pagination").hidden = true;
+    $("movie-title").textContent = video.title;
+    const source = video.track.bitmap ? "Image captions converted locally" : "Embedded text captions";
+    $("movie-meta").textContent = time(video.duration * 1000) + " · " + source;
+    changeSelection();
+  }
+  renderLibrary();
+  await loadTimeline(same && !refresh && focus === null ? state.offset : 0, focus);
+}
+
+async function loadTimeline(offset, focus = null) {
+  if (!state.current) return;
+  const token = ++state.timelineRequest;
+  const query = new URLSearchParams({ offset });
+  if (focus !== null) query.set("focus", focus);
+  try {
+    const data = await api("/api/videos/" + state.current.id + "/captions?" + query);
+    if (token !== state.timelineRequest) return;
+    state.offset = data.offset;
+    state.count = data.count;
+    state.captions = data.captions;
+    renderTimeline(focus);
+  } catch (error) {
+    if (token === state.timelineRequest) $("caption-list").replaceChildren(create("p", "empty-text", error.message));
+  }
+}
+
+function renderTimeline(focus) {
+  const list = $("caption-list");
+  list.replaceChildren();
+  for (const caption of state.captions) {
+    const row = create("label", "cue");
+    const check = create("input");
+    check.type = "checkbox";
+    check.checked = state.selected.has(caption.id);
+    row.classList.toggle("selected", check.checked);
+    row.classList.toggle("focused", focus === caption.id);
+    const stamp = create("time", "", time(caption.start));
+    stamp.title = time(caption.start, true) + " to " + time(caption.end, true);
+    row.append(check, stamp, create("span", "cue-text", caption.text));
+    check.addEventListener("change", () => {
+      if (check.checked) state.selected.set(caption.id, caption);
+      else state.selected.delete(caption.id);
+      row.classList.toggle("selected", check.checked);
+      changeSelection();
+    });
+    list.append(row);
+  }
+  if (!state.captions.length) list.append(create("p", "empty-text", "No captions on this page."));
+  $("pagination").hidden = state.count <= 100;
+  $("page-range").textContent = (state.offset + 1) + "–" + Math.min(state.offset + 100, state.count) + " of " + state.count;
+  $("prev").disabled = state.offset === 0;
+  $("next").disabled = state.offset + 100 >= state.count;
+  const focused = list.querySelector(".focused");
+  list.scrollTop = 0;
+  if (focused) list.scrollTop = focused.getBoundingClientRect().top - list.getBoundingClientRect().top - 12;
+}
+
+function format() {
+  return document.querySelector('input[name="format"]:checked').value;
+}
+
+function updateActions() {
+  const locked = !state.selected.size || state.rendering;
+  $("preview").disabled = locked;
+  $("export").disabled = locked;
+  $("clear-selection").disabled = !state.selected.size;
+  $("export").textContent = "Export " + format().toUpperCase() + " ↗";
+  $("mms-field").hidden = !fields.mms.checked;
+}
+
+function changeSelection() {
+  state.revision++;
+  const selected = [...state.selected.values()];
+  const count = selected.length;
+  $("caption-summary").textContent = count
+    ? count + (count === 1 ? " caption selected" : " captions selected") : "Select the lines you want on screen.";
+  $("range").hidden = !count;
+  if (count) {
+    const start = Math.min(...selected.map((cue) => cue.start));
+    const end = Math.max(...selected.map((cue) => cue.end));
+    $("range").textContent = time(start, true) + " – " + time(end, true);
+  }
+  showSourceFrame();
+  if (!state.rendering) message("render-status", "");
+  $("download").hidden = true;
+  updateActions();
+}
+
+async function renderClip(preview) {
+  if (!state.current || !state.selected.size || state.rendering) return;
+  if (!fields.size.reportValidity() || (!preview && fields.mms.checked && !fields.limit.reportValidity())) return;
+  const revision = state.revision;
+  state.rendering = true;
+  updateActions();
+  message("render-status", "Preparing clip…");
+  $("download").hidden = true;
+  try {
+    const body = {
+      video_id: state.current.id, captions: [...state.selected.keys()],
+      font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
+      format: format(), limit_kb: fields.mms.checked ? Number(fields.limit.value) : null, preview,
+    };
+    const { job } = await api("/api/render", body);
+    const result = await waitForJob(job, (text) => message("render-status", text));
+    if (preview) {
+      if (revision !== state.revision) {
+        message("render-status", "The selection changed. Preview again to see the current clip.");
+        return;
+      }
+      $("poster").hidden = true;
+      $("viewer-placeholder").hidden = true;
+      $("viewer-status").hidden = true;
+      $("player").src = result.url;
+      $("player").hidden = false;
+      $("player").play().catch(() => {});
+      message("render-status", "Preview ready.");
+    } else {
+      const size = result.bytes >= 1000000 ? (result.bytes / 1000000).toFixed(2) + " MB" : (result.bytes / 1000).toFixed(1) + " KB";
+      message("render-status", "Saved to exports · " + size);
+      const download = $("download");
+      download.href = result.url;
+      download.download = result.filename;
+      download.textContent = "Download " + result.format.toUpperCase();
+      download.hidden = false;
+    }
+  } catch (error) {
+    message("render-status", error.message, true);
+  } finally {
+    state.rendering = false;
+    updateActions();
+  }
+}
+
+function resetFile() {
+  state.fileRequest++;
+  state.pendingFile = null;
+  $("track-fields").hidden = true;
+  $("index-video").disabled = true;
+  message("import-status", "");
+}
+
+function showTrackNote() {
+  const track = state.pendingFile?.tracks.find((item) => item.index === Number(fields.track.value));
+  $("track-note").textContent = track?.bitmap
+    ? "The app will recognize and index the caption text on this PC." : "The app will read the track’s timed text.";
+}
+
+async function checkFile() {
+  if (!fields.path.reportValidity() || state.importing) return;
+  resetFile();
+  const token = state.fileRequest;
+  $("probe").disabled = true;
+  message("import-status", "Checking the file…");
+  try {
+    const file = await api("/api/probe", { path: fields.path.value });
+    if (token !== state.fileRequest) return;
+    if (!file.tracks.length) throw new Error("No subtitle tracks were found in this video.");
+    state.pendingFile = file;
+    const names = { eng: "English", spa: "Spanish", deu: "German", fra: "French", und: "Language unspecified" };
+    fields.track.replaceChildren(...file.tracks.map((track) => {
+      const type = track.codec === "hdmv_pgs_subtitle" ? "PGS image" : (track.bitmap ? "Image" : "Text");
+      const flags = track.forced ? " · forced" : "";
+      const title = track.title ? " · " + track.title : "";
+      return new Option(track.ordinal + " · " + (names[track.language] || track.language) + " · " + type + flags + title, track.index);
+    }));
+    const preferred = file.tracks.find((track) => track.default && !track.forced)
+      || file.tracks.find((track) => !track.forced) || file.tracks[0];
+    fields.track.value = preferred.index;
+    showTrackNote();
+    $("track-fields").hidden = false;
+    $("index-video").disabled = false;
+    message("import-status", file.title + " · " + time(file.duration * 1000));
+  } catch (error) {
+    if (token === state.fileRequest) message("import-status", error.message, true);
+  } finally {
+    if (!state.importing) $("probe").disabled = false;
+  }
+}
+
+async function indexVideo(event) {
+  event.preventDefault();
+  if (!state.pendingFile || state.importing) return;
+  state.importing = true;
+  const controls = [fields.path, fields.track, $("probe"), $("index-video"), $("use-sample"), $("close-dialog")];
+  for (const control of controls) control.disabled = true;
+  message("import-status", "Preparing to index captions…");
+  try {
+    const body = { path: state.pendingFile.path, track: Number(fields.track.value) };
+    const { job } = await api("/api/import", body);
+    const result = await waitForJob(job, (text) => message("import-status", text));
+    await loadLibrary();
+    await openVideo(result.video_id, null, true);
+    $("import-dialog").close();
+    await searchLibrary();
+  } catch (error) {
+    message("import-status", error.message, true);
+  } finally {
+    state.importing = false;
+    for (const control of controls) control.disabled = false;
+  }
+}
+
+let delay;
+fields.search.addEventListener("input", () => {
+  state.searchRequest++;
+  clearTimeout(delay);
+  delay = setTimeout(searchLibrary, 180);
+});
+$("search-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  clearTimeout(delay);
+  searchLibrary();
+});
+$("prev").addEventListener("click", () => loadTimeline(Math.max(0, state.offset - 100)));
+$("next").addEventListener("click", () => loadTimeline(state.offset + 100));
+$("clear-selection").addEventListener("click", () => {
+  state.selected.clear();
+  renderTimeline();
+  changeSelection();
+});
+for (const control of [fields.font, fields.size, fields.position]) control.addEventListener("change", changeSelection);
+for (const control of [...document.querySelectorAll('input[name="format"]'), fields.mms]) control.addEventListener("change", updateActions);
+$("preview").addEventListener("click", () => renderClip(true));
+$("export").addEventListener("click", () => renderClip(false));
+$("add-video").addEventListener("click", () => {
+  resetFile();
+  fields.path.value = "";
+  $("import-dialog").showModal();
+  fields.path.focus();
+});
+$("close-dialog").addEventListener("click", () => $("import-dialog").close());
+$("show-changelog").addEventListener("click", () => $("changelog-dialog").showModal());
+$("close-changelog").addEventListener("click", () => $("changelog-dialog").close());
+$("import-dialog").addEventListener("cancel", (event) => { if (state.importing) event.preventDefault(); });
+$("use-sample").addEventListener("click", () => { fields.path.value = state.sample; checkFile(); });
+fields.path.addEventListener("input", resetFile);
+fields.path.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !state.pendingFile) {
+    event.preventDefault();
+    checkFile();
+  }
+});
+fields.track.addEventListener("change", showTrackNote);
+$("probe").addEventListener("click", checkFile);
+$("import-form").addEventListener("submit", indexVideo);
+
+loadLibrary().then(() => {
+  if (state.videos.length) openVideo(state.videos[0].id);
+}).catch((error) => {
+  $("library-message").hidden = false;
+  $("library-message").textContent = error.message;
+});

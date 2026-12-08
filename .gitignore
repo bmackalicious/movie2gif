@@ -1,0 +1,5 @@
+/.tools/
+/.movie2gif/
+/exports/
+__pycache__/
+*.pyc

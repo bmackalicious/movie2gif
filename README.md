@@ -1,0 +1,30 @@
+# Movie to GIF
+
+Movie to GIF is a local Windows browser app for finding captioned moments and saving them as GIFs or MP4 clips.
+
+## Start the app
+
+Use Python 3.11 or later on 64-bit Windows. In PowerShell, run these commands from the project folder. Run the setup command once on a new checkout.
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
+    python movie2gif.py --open
+
+The app listens on http://127.0.0.1:8765 by default. Use --port to choose another local port. Setup downloads FFmpeg, Subtitle Edit's SeConv, and the Latin OCR database into .tools.
+
+## Find and export a clip
+
+1. Choose **Add video** and paste its absolute path. The app can read a mapped drive or a network share when the signed-in Windows account can access it. Set the optional MOVIE2GIF_SAMPLE environment variable to a local test video if you want it available in the import dialog.
+2. Choose **Check file**, select a subtitle track, and choose **Index captions**. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
+3. Search for a phrase across the library. Open a match and select the captions you want. One clip runs from the first selected caption to the end of the last, with only the selected captions drawn on screen.
+4. Set the font, size, and placement, then preview and export. MP4 preserves source audio when available. GIF exports are silent.
+5. To target MMS, turn on **MMS size limit** and adjust the default of 300 KB if needed. The app checks the final file against the cap. Reduce the clip length or raise the cap if the selected clip cannot fit.
+
+Source videos are read in place. The searchable library and preview files are kept in .movie2gif. Finished clips are saved to exports and can also be downloaded from the app.
+
+Recognition can misread characters or punctuation. Try a distinctive word if a phrase comes back empty. For image tracks outside the included Latin OCR database, install Tesseract with the relevant language data and make it available on PATH.
+
+## Releases and licensing
+
+See the [changelog](CHANGELOG.md) or open **Changelog** in the app for dated, high-level release notes. Use patch releases such as 0.0.2 for fixes and small improvements. Increase the minor or major version when the scope warrants it.
+
+The app's source code is available under the [MIT License](LICENSE). Setup downloads [FFmpeg](https://ffmpeg.org/legal.html) and [Subtitle Edit](https://github.com/SubtitleEdit/subtitleedit/blob/v5.4.0/LICENSE) separately from their upstream distributions. Those tools retain their own licenses.
