@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.0.3] - 2026-12-08T12:51:07-05:00
+
+- Choose a Standard or MMS export profile for GIF and MP4.
+- Customize GIF size, frame rate, colors, dithering, and looping. The browser remembers your changes for each profile.
+- See the dimensions, frame rate, and color limit used for each GIF export.
+
 ## [0.0.2] - 2026-12-08T12:30:40-05:00
 
 - Choose whether to keep the footage between selected captions or join only the selected moments.

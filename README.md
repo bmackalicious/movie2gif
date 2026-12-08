@@ -17,7 +17,8 @@ The app listens on http://127.0.0.1:8765 by default. Use --port to choose anothe
 2. Choose **Check file**, select a subtitle track, and choose **Index captions**. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
 3. Search for a phrase across the library. Open a match and select the captions you want. **Continuous footage** keeps the video between the first and last selections. **Selected moments only** joins just the footage during selected captions. Both modes draw only the selected captions.
 4. Set **Before** and **After** padding separately in seconds. The app stops padding at unselected captions and joins any padded segments that meet. Under **Video framing**, remove detected black bars or center crop to an aspect ratio. Set the caption style, then preview and export. MP4 preserves source audio when available. GIF exports are silent.
-5. To target MMS, turn on **MMS size limit** and adjust the default of 300 KB if needed. The app checks the final file against the cap. Reduce the clip length or raise the cap if the selected clip cannot fit.
+5. Choose **Standard** or **MMS** under **Export profile**. MMS works with both formats and starts with a 300 KB file size limit. Adjust the limit as needed. The app checks the final file against the cap.
+6. Open **GIF settings** to adjust the longest edge, frames per second, maximum colors, dithering, and looping. MMS uses your settings as upper limits and may reduce dimensions, frame rate, or colors to meet the cap. The browser remembers your settings separately for each profile. Choose **Reset profile** to restore its defaults.
 
 Source videos are read in place. The searchable library and preview files are kept in .movie2gif. Finished clips are saved to exports and can also be downloaded from the app.
 

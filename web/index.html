@@ -112,11 +112,32 @@
           <label><input type="radio" name="format" value="gif" checked><span>GIF</span></label>
           <label><input type="radio" name="format" value="mp4"><span>MP4</span></label>
         </div>
-        <label class="check-row"><input id="mms" type="checkbox"> MMS size limit</label>
+        <label for="export-profile">Export profile</label>
+        <select id="export-profile"><option value="standard">Standard</option><option value="mms">MMS</option></select>
         <div id="mms-field" hidden>
           <label for="limit">Maximum file size</label>
-          <div class="input-unit"><input id="limit" type="number" min="1" max="100000" step="1" value="300"><span>KB</span></div>
+          <div class="input-unit"><input id="limit" type="number" min="1" max="100000" step="1" value="300" required><span>KB</span></div>
+          <p class="field-note" id="mms-note">MMS may lower GIF dimensions, frame rate, or colors to meet the limit.</p>
         </div>
+        <details class="gif-settings" id="gif-settings">
+          <summary>GIF settings</summary>
+          <label for="gif-edge">Longest edge (px)</label>
+          <input id="gif-edge" type="number" min="16" max="4096" step="1" value="960" required>
+          <div class="gif-settings-grid">
+            <div><label for="gif-fps">Frames per second</label><input id="gif-fps" type="number" min="1" max="50" step="1" value="20" required></div>
+            <div><label for="gif-colors">Max colors</label><input id="gif-colors" type="number" min="2" max="256" step="1" value="256" required></div>
+          </div>
+          <label for="gif-dither">Dithering</label>
+          <select id="gif-dither">
+            <option value="bayer">Ordered (Bayer)</option>
+            <option value="none">Off</option>
+            <option value="floyd_steinberg">Floyd–Steinberg</option>
+            <option value="sierra2_4a">Sierra Lite</option>
+          </select>
+          <label for="gif-loop">Looping</label>
+          <select id="gif-loop"><option value="0">Repeat forever</option><option value="-1">Play once</option></select>
+        </details>
+        <button class="button ghost reset-profile" type="button" id="reset-export-profile">Reset profile</button>
       </fieldset>
       <div class="render-actions">
         <button class="button secondary" type="button" id="preview" disabled><span aria-hidden="true">▷</span> Preview clip</button>

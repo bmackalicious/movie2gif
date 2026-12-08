@@ -6,7 +6,6 @@ from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import math
 import os
 import mimetypes
 from pathlib import Path
@@ -271,13 +270,21 @@ class MovieApp:
         if extension not in ("mp4", "gif"):
             raise media.MediaError("Choose GIF or MP4.")
         limit = None if preview else body.get("limit_kb")
-        if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or not 1 <= limit <= 100000):
+        profile = "standard" if preview else body.get("profile", "mms" if limit is not None else "standard")
+        if not isinstance(profile, str) or profile not in media.EXPORT_PROFILES:
+            raise media.MediaError("Choose the Standard or MMS export profile.")
+        if profile == "mms" and limit is None:
+            limit = media.EXPORT_PROFILES[profile]["limit_kb"]
+        elif profile == "standard":
+            limit = None
+        if limit is not None and (type(limit) not in (int, float) or not 1 <= limit <= 100000):
             raise media.MediaError("The MMS limit must be between 1 and 100,000 KB.")
+        gif = media.gif_settings(profile, body.get("gif_settings")) if extension == "gif" else None
         font, size, position = (body.get(key) for key in ("font", "size", "position"))
         if font not in media.FONTS or type(size) is not int or not 14 <= size <= 72 or not isinstance(position, str) or position not in media.ALIGNMENT:
             raise media.MediaError("Choose a font, size from 14 to 72, and caption placement.")
         style = {"font": font, "size": size, "position": position}
-        options = {"format": extension, "cap": round(limit * 1000) if limit else None, "preview": preview,
+        options = {"format": extension, "cap": round(limit * 1000) if limit else None, "preview": preview, "gif_settings": gif,
                    "ranges": ranges, "aspect": aspect, "remove_bars": remove_bars}
         path = media.source_path(video["path"])
         assert_same_file(path, video)
@@ -292,7 +299,7 @@ class MovieApp:
             return data | {"url": f"/files/{group}/{name}", "filename": name, "format": extension}
 
         key = ("render", video_id, tuple(selected_ids), tuple(ranges), font, size, position,
-               aspect, remove_bars, extension, limit, preview)
+               aspect, remove_bars, extension, limit, tuple(gif.items()) if gif else (), preview)
         return self.jobs.start(key, render)
 
 
@@ -381,6 +388,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             self.json_response({"videos": videos, "tools": media.available_tools(),
                                 "fonts": media.FONTS,
                                 "sample": str(sample) if sample and sample.is_absolute() and sample.is_file() else None,
+                                "export_profiles": media.EXPORT_PROFILES,
                                 "releases": release_history()})
         elif path == "/api/search":
             self.json_response(self.app.library.search(args.get("q", [""])[0]))

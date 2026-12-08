@@ -19,12 +19,45 @@ FONTS = ("Arial", "Segoe UI", "Verdana", "Georgia", "Trebuchet MS", "Courier New
 ALIGNMENT = {"top": 8, "middle": 5, "bottom": 2}
 ASPECT_RATIOS = {"source": None, "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1, "9:16": 9 / 16}
 MONTAGE_FPS = 30
+EXPORT_PROFILES = {
+    "standard": {"limit_kb": None, "gif": {"edge": 960, "fps": 20, "colors": 256, "dither": "bayer", "loop": 0}},
+    "mms": {"limit_kb": 300, "gif": {"edge": 480, "fps": 12, "colors": 192, "dither": "bayer", "loop": 0}},
+}
+GIF_NUMERIC_LIMITS = {"edge": (16, 4096), "fps": (1, 50), "colors": (2, 256)}
+GIF_DITHERING = ("bayer", "none", "floyd_steinberg", "sierra2_4a")
+MMS_GIF_STEPS = [(480, 12, 192), (384, 10, 128), (320, 8, 96), (256, 6, 64),
+                 (192, 5, 48), (160, 5, 48), (128, 4, 32)]
 TIMING = re.compile(r"(?m)^[ \t]*(\d+:\d{2}:\d{2}[,.]\d{3})[ \t]+-->[ \t]+(\d+:\d{2}:\d{2}[,.]\d{3})[^\n]*\n")
 SUBTITLE_TAG = re.compile(r"</?(?:b|i|u|s|font)(?:\s[^>]*)?>|{\\[^}]*}", re.IGNORECASE)
 
 
 class MediaError(Exception):
     """An error the UI can show as-is."""
+
+
+def gif_settings(profile, overrides):
+    defaults = EXPORT_PROFILES[profile]["gif"]
+    if overrides is None:
+        return defaults.copy()
+    if not isinstance(overrides, dict) or overrides.keys() - defaults.keys():
+        raise MediaError("Choose valid GIF export settings.")
+    settings = defaults | overrides
+    for key, (minimum, maximum) in GIF_NUMERIC_LIMITS.items():
+        value = settings[key]
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise MediaError("Set the GIF dimension, frame rate, and colors within the displayed ranges.")
+    if settings["dither"] not in GIF_DITHERING or type(settings["loop"]) is not int or settings["loop"] not in (-1, 0):
+        raise MediaError("Choose one of the listed GIF dithering and looping options.")
+    return settings
+
+
+def gif_attempts(settings, limited):
+    preferred = tuple(settings[key] for key in ("edge", "fps", "colors"))
+    attempts = [preferred]
+    if limited:
+        attempts.extend(tuple(min(requested, step) for requested, step in zip(preferred, limits))
+                        for limits in MMS_GIF_STEPS)
+    return list(dict.fromkeys(attempts))
 
 
 def tool(name):
@@ -336,15 +369,15 @@ def scale_filter(edge):
     return f"scale='max(2,trunc(iw*sar*min(1,{edge}/max(iw*sar,ih))/2)*2)':-2:reset_sar=1:flags=lanczos"
 
 
-def montage_input(path, picture, ranges, crop, audio, directory, progress):
+def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress):
     playlist = ["ffconcat version 1.0"]
     lengths = []
     for index, (start, end) in enumerate(ranges, 1):
         progress(f"Preparing caption segment {index} of {len(ranges)}…")
-        frames = max(1, round((end - start) * MONTAGE_FPS / 1000))
-        duration = frames / MONTAGE_FPS
+        frames = max(1, round((end - start) * fps / 1000))
+        duration = frames / fps
         filename = f"segment-{index}.mkv"
-        filters = [*crop, scale_filter(960), f"fps={MONTAGE_FPS}", "tpad=stop_mode=clone:stop_duration=0.05"]
+        filters = [*crop, scale_filter(edge), f"fps={fps}", "tpad=stop_mode=clone:stop_duration=0.05"]
         arguments = [
             "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             *window_input(path, start, end), "-map", f"0:{picture}",
@@ -396,17 +429,27 @@ def render_clip(path, picture, captions, style, options, output, progress):
     crop, display_ratio, found_bars = frame_crop(path, picture, ranges, geometry, options, progress)
     extension = options["format"]
     cap = options["cap"]
-    profiles = [(960, 20 if extension == "gif" else 30)]
-    if cap:
-        profiles = [(480, 12), (384, 10), (320, 8), (256, 6), (192, 5), (160, 5), (128, 4)] if extension == "gif" else [
+    settings = None
+    if extension == "gif":
+        settings = options.get("gif_settings") or gif_settings("mms" if cap else "standard", None)
+        attempts = gif_attempts(settings, bool(cap))
+    elif options["preview"]:
+        attempts = [(640, 24)]
+    elif cap:
+        attempts = [
             (640, 24), (480, 18), (384, 15), (320, 12), (256, 10), (192, 8),
         ]
-    if options["preview"]:
-        profiles = [(640, 24)]
+    else:
+        attempts = [(960, 30)]
     with TemporaryDirectory(prefix="clip-", dir=output.parent) as temporary:
         directory = Path(temporary)
         if len(ranges) > 1:
-            source, lengths = montage_input(path, picture, ranges, crop, geometry[3] and extension != "gif", directory, progress)
+            montage_edge = settings["edge"] if settings else 960
+            montage_fps = max(MONTAGE_FPS, settings["fps"]) if settings else MONTAGE_FPS
+            source, lengths = montage_input(
+                path, picture, ranges, crop, geometry[3] and extension != "gif",
+                montage_edge, montage_fps, directory, progress,
+            )
             picture = 0
             crop = []
         else:
@@ -417,7 +460,7 @@ def render_clip(path, picture, captions, style, options, output, progress):
         events = rebase_captions(captions, ranges, lengths)
         (directory / "caption.ass").write_text(make_ass(events, **style, display_ratio=display_ratio), encoding="utf-8")
         candidate = directory / f"clip.{extension}"
-        for index, (edge, fps) in enumerate(profiles):
+        for index, (edge, fps, *palette) in enumerate(attempts):
             progress(f"Rendering {extension.upper()}…" if index == 0 else "Trying a smaller export…")
             video_filter = ",".join([f"fps={fps}", *crop, scale_filter(edge), "ass=caption.ass"])
             arguments = [
@@ -425,12 +468,13 @@ def render_clip(path, picture, captions, style, options, output, progress):
                 "-filter_threads", "2", "-filter_complex_threads", "2",
                 *source, "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
             ]
-            if extension == "gif":
-                colors = [192, 128, 96, 64, 48, 48, 32][index] if cap else 256
+            if settings:
+                colors = palette[0]
+                dither = settings["dither"]
                 arguments += ["-filter_complex", (
                     f"[0:{picture}]{video_filter},split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
-                    "[b][p]paletteuse=dither=bayer:bayer_scale=4[out]"
-                ), "-map", "[out]", "-an", "-loop", "0"]
+                    f"[b][p]paletteuse=dither={dither}:bayer_scale=4[out]"
+                ), "-map", "[out]", "-an", "-loop", str(settings["loop"])]
             else:
                 arguments += ["-map", f"0:{picture}", "-map", "0:a:0?", "-vf", video_filter,
                               "-c:v", "libx264", "-threads", "4", "-preset", "fast", "-pix_fmt", "yuv420p",
@@ -446,6 +490,10 @@ def render_clip(path, picture, captions, style, options, output, progress):
             run("ffmpeg", [*arguments, candidate], cwd=directory)
             size = candidate.stat().st_size
             if size and (not cap or size <= cap):
+                result = {"bytes": size, "seconds": duration, "segments": len(ranges), "bars_removed": found_bars}
+                if settings:
+                    width, height, _, _ = render_source(candidate, 0)
+                    result["gif"] = {"width": width, "height": height, "fps": fps, "colors": colors}
                 candidate.replace(output)
-                return {"bytes": size, "seconds": duration, "segments": len(ranges), "bars_removed": found_bars}
+                return result
     raise MediaError("The selected clip could not fit the MMS size limit. Select a shorter span or raise the limit.")

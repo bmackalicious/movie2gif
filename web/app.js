@@ -2,11 +2,14 @@
 
 const $ = (id) => document.getElementById(id);
 const fields = Object.fromEntries(["search", "font", "size", "position", "continuous-mode", "selected-mode", "padding-before", "padding-after", "remove-bars",
-  "aspect", "mms", "limit", "path", "track"].map((id) => [id, $(id)]));
+  "aspect", "export-profile", "limit", "path", "track"].map((id) => [id, $(id)]));
+const gifInputs = Object.fromEntries(["edge", "fps", "colors", "dither", "loop"].map((key) => [key, $("gif-" + key)]));
+const exportStorageKey = "movie2gif.export-profiles";
 const state = {
   videos: [], sample: null, current: null, selected: new Map(), captions: [],
   offset: 0, count: 0, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
   pendingFile: null, importing: false, rendering: false, revision: 0,
+  exportDefaults: null, exportSettings: {},
 };
 const releaseDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
@@ -112,6 +115,7 @@ async function loadLibrary() {
   const font = fields.font.value;
   fields.font.replaceChildren(...payload.fonts.map((name) => new Option(name, name)));
   if (payload.fonts.includes(font)) fields.font.value = font;
+  loadExportProfiles(payload.export_profiles);
   showReleaseHistory(payload.releases);
   renderLibrary();
 }
@@ -232,6 +236,64 @@ function format() {
   return document.querySelector('input[name="format"]:checked').value;
 }
 
+function currentProfile() {
+  return fields["export-profile"].value;
+}
+
+function readGifSettings() {
+  return Object.fromEntries(Object.entries(gifInputs).map(([key, input]) => [
+    key, key === "dither" ? input.value : Number(input.value),
+  ]));
+}
+
+function restoreProfile() {
+  const profile = currentProfile();
+  const defaults = state.exportDefaults?.[profile];
+  if (!defaults) return;
+  const saved = state.exportSettings[profile];
+  for (const [key, input] of Object.entries(gifInputs)) {
+    input.value = saved?.gif?.[key] ?? defaults.gif[key];
+    if (!input.value || !input.checkValidity()) input.value = defaults.gif[key];
+  }
+  fields.limit.value = saved?.limit_kb ?? defaults.limit_kb ?? "";
+  if (profile === "mms" && !fields.limit.checkValidity()) fields.limit.value = defaults.limit_kb;
+}
+
+function storeExportProfiles() {
+  try {
+    localStorage.setItem(exportStorageKey, JSON.stringify({
+      profile: currentProfile(), settings: state.exportSettings,
+    }));
+  } catch {
+    // Keep the current profile usable when browser storage is unavailable.
+  }
+}
+
+function loadExportProfiles(defaults) {
+  if (state.exportDefaults || !defaults?.standard || !defaults?.mms) return;
+  state.exportDefaults = defaults;
+  try {
+    const saved = JSON.parse(localStorage.getItem(exportStorageKey));
+    if (["standard", "mms"].includes(saved?.profile)) fields["export-profile"].value = saved.profile;
+    if (saved?.settings && typeof saved.settings === "object" && !Array.isArray(saved.settings)) {
+      state.exportSettings = saved.settings;
+    }
+  } catch {
+    // Invalid or unavailable browser storage falls back to the app's defaults.
+  }
+  restoreProfile();
+  updateActions();
+}
+
+function saveProfileChanges() {
+  const profile = currentProfile();
+  const saved = { ...state.exportSettings[profile] };
+  if (Object.values(gifInputs).every((input) => input.checkValidity())) saved.gif = readGifSettings();
+  if (profile === "mms" && fields.limit.checkValidity()) saved.limit_kb = Number(fields.limit.value);
+  state.exportSettings[profile] = saved;
+  storeExportProfiles();
+}
+
 function updateActions() {
   const locked = !state.selected.size || state.rendering;
   $("preview").disabled = locked;
@@ -242,7 +304,11 @@ function updateActions() {
   fields["selected-mode"].disabled = !hasMultiple;
   if (!hasMultiple) fields["continuous-mode"].checked = true;
   $("export").textContent = "Export " + format().toUpperCase() + " ↗";
-  $("mms-field").hidden = !fields.mms.checked;
+  $("mms-field").hidden = currentProfile() !== "mms";
+  $("gif-settings").hidden = format() !== "gif";
+  $("mms-note").textContent = format() === "gif"
+    ? "MMS may lower dimensions, frame rate, or colors to meet the limit."
+    : "MMS may lower resolution and bitrate to meet the limit.";
 }
 
 function changeSelection() {
@@ -265,8 +331,18 @@ function changeSelection() {
 
 async function renderClip(preview) {
   if (!state.current || !state.selected.size || state.rendering) return;
+  const profile = currentProfile();
+  const gif = format() === "gif";
   if (!fields.size.reportValidity() || !fields["padding-before"].reportValidity() || !fields["padding-after"].reportValidity()
-      || (!preview && fields.mms.checked && !fields.limit.reportValidity())) return;
+      || (!preview && profile === "mms" && !fields.limit.reportValidity())) return;
+  if (!preview && gif) {
+    const invalid = Object.values(gifInputs).find((input) => !input.checkValidity());
+    if (invalid) {
+      $("gif-settings").open = true;
+      invalid.reportValidity();
+      return;
+    }
+  }
   const revision = state.revision;
   state.rendering = true;
   updateActions();
@@ -280,7 +356,8 @@ async function renderClip(preview) {
       padding_before: Number(fields["padding-before"].value),
       padding_after: Number(fields["padding-after"].value), remove_bars: fields["remove-bars"].checked,
       aspect: fields.aspect.value,
-      format: format(), limit_kb: fields.mms.checked ? Number(fields.limit.value) : null, preview,
+      format: format(), profile, limit_kb: profile === "mms" ? Number(fields.limit.value) : null,
+      gif_settings: !preview && gif ? readGifSettings() : null, preview,
     };
     const { job } = await api("/api/render", body);
     const result = await waitForJob(job, (text) => message("render-status", text));
@@ -302,7 +379,10 @@ async function renderClip(preview) {
       message("render-status", "Preview ready · " + duration + cuts + framing);
     } else {
       const size = result.bytes >= 1000000 ? (result.bytes / 1000000).toFixed(2) + " MB" : (result.bytes / 1000).toFixed(1) + " KB";
-      message("render-status", "Saved to exports · " + size + " · " + duration + cuts + framing);
+      const details = result.gif
+        ? "\n" + result.gif.width + " × " + result.gif.height + " · " + result.gif.fps + " fps · up to " + result.gif.colors + " colors"
+        : "";
+      message("render-status", "Saved to exports · " + size + " · " + duration + cuts + framing + details);
       const download = $("download");
       download.href = result.url;
       download.download = result.filename;
@@ -407,7 +487,21 @@ $("clear-selection").addEventListener("click", () => {
 for (const id of ["font", "size", "position", "continuous-mode", "selected-mode", "padding-before", "padding-after", "remove-bars", "aspect"]) {
   fields[id].addEventListener("change", changeSelection);
 }
-for (const control of [...document.querySelectorAll('input[name="format"]'), fields.mms]) control.addEventListener("change", updateActions);
+for (const control of document.querySelectorAll('input[name="format"]')) control.addEventListener("change", updateActions);
+fields["export-profile"].addEventListener("change", () => {
+  restoreProfile();
+  updateActions();
+  storeExportProfiles();
+});
+for (const control of [...Object.values(gifInputs), fields.limit]) {
+  control.addEventListener("input", saveProfileChanges);
+  control.addEventListener("change", saveProfileChanges);
+}
+$("reset-export-profile").addEventListener("click", () => {
+  delete state.exportSettings[currentProfile()];
+  restoreProfile();
+  storeExportProfiles();
+});
 $("preview").addEventListener("click", () => renderClip(true));
 $("export").addEventListener("click", () => renderClip(false));
 $("add-video").addEventListener("click", () => {
