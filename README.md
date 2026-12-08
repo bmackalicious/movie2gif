@@ -1,6 +1,6 @@
 # Movie to GIF
 
-Movie to GIF is a local Windows browser app for finding captioned moments and saving them as GIFs or MP4 clips.
+Movie to GIF is a local Windows browser app that uses a video's closed captions to find and time clips. It indexes embedded text captions and uses local text recognition for image-based captions such as Blu-ray PGS. Search the captions for a line, select the moments you want, and save the matching footage as a GIF or MP4.
 
 ## Start the app
 
