@@ -230,7 +230,7 @@ def merge_ranges(ranges):
     return merged
 
 
-def clip_ranges(captions, excluded, padding_ms, cut_mode, duration_ms):
+def clip_ranges(captions, excluded, before_ms, after_ms, cut_mode, duration_ms):
     selected = merge_ranges((cue["start"], cue["end"]) for cue in captions)
     if not selected:
         return []
@@ -241,7 +241,7 @@ def clip_ranges(captions, excluded, padding_ms, cut_mode, duration_ms):
     blocker_ends = [end for _, end in blockers]
     ranges = []
     for start, end in selected:
-        left, right = max(0, start - padding_ms), end + padding_ms
+        left, right = max(0, start - before_ms), end + after_ms
         previous = bisect_left(blocker_starts, start) - 1
         following = bisect_right(blocker_ends, end)
         if previous >= 0:
@@ -389,7 +389,7 @@ def rebase_captions(captions, ranges, lengths):
 def render_clip(path, picture, captions, style, options, output, progress):
     ranges = options.get("ranges")
     if ranges is None:
-        ranges = clip_ranges(captions, (), 0, "continuous", 0)
+        ranges = clip_ranges(captions, (), 0, 0, "continuous", 0)
     if not ranges:
         raise MediaError("The selected captions are outside the video.")
     geometry = render_source(path, picture)

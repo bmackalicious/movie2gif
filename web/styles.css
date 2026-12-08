@@ -132,6 +132,10 @@ fieldset > label, #mms-field label, #import-form > label, #track-fields label { 
 .input-unit input { padding-right: 42px !important; }
 .input-unit span { position: absolute; right: 12px; top: 10px; color: var(--muted); font-size: 12px; pointer-events: none; }
 .field-note { margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.padding-settings { margin-top: 11px; }
+.padding-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.padding-inputs label { min-width: 0; font-size: 12px; font-weight: 640; color: #575063; }
+.padding-inputs input { margin-top: 4px; }
 .segmented { display: grid; grid-template-columns: 1fr 1fr; background: #f3f0f7; border: 1px solid #e9e2f1; padding: 3px; border-radius: 8px; margin-top: 9px; }
 .segmented label { cursor: pointer; text-align: center; position: relative; }
 .segmented input { position: absolute; inset: auto; opacity: 0; }

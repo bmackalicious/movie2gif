@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const fields = Object.fromEntries(["search", "font", "size", "position", "continuous-mode", "selected-mode", "padding", "remove-bars",
+const fields = Object.fromEntries(["search", "font", "size", "position", "continuous-mode", "selected-mode", "padding-before", "padding-after", "remove-bars",
   "aspect", "mms", "limit", "path", "track"].map((id) => [id, $(id)]));
 const state = {
   videos: [], sample: null, current: null, selected: new Map(), captions: [],
@@ -265,7 +265,7 @@ function changeSelection() {
 
 async function renderClip(preview) {
   if (!state.current || !state.selected.size || state.rendering) return;
-  if (!fields.size.reportValidity() || !fields.padding.reportValidity()
+  if (!fields.size.reportValidity() || !fields["padding-before"].reportValidity() || !fields["padding-after"].reportValidity()
       || (!preview && fields.mms.checked && !fields.limit.reportValidity())) return;
   const revision = state.revision;
   state.rendering = true;
@@ -277,7 +277,8 @@ async function renderClip(preview) {
       video_id: state.current.id, captions: [...state.selected.keys()],
       font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
       cut_mode: fields["selected-mode"].checked ? "selected" : "continuous",
-      padding: Number(fields.padding.value), remove_bars: fields["remove-bars"].checked,
+      padding_before: Number(fields["padding-before"].value),
+      padding_after: Number(fields["padding-after"].value), remove_bars: fields["remove-bars"].checked,
       aspect: fields.aspect.value,
       format: format(), limit_kb: fields.mms.checked ? Number(fields.limit.value) : null, preview,
     };
@@ -403,7 +404,7 @@ $("clear-selection").addEventListener("click", () => {
   renderTimeline();
   changeSelection();
 });
-for (const id of ["font", "size", "position", "continuous-mode", "selected-mode", "padding", "remove-bars", "aspect"]) {
+for (const id of ["font", "size", "position", "continuous-mode", "selected-mode", "padding-before", "padding-after", "remove-bars", "aspect"]) {
   fields[id].addEventListener("change", changeSelection);
 }
 for (const control of [...document.querySelectorAll('input[name="format"]'), fields.mms]) control.addEventListener("change", updateActions);

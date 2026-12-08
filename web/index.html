@@ -71,9 +71,18 @@
           <label><input type="radio" name="cut-mode" id="continuous-mode" checked disabled><span>Continuous</span></label>
           <label><input type="radio" name="cut-mode" id="selected-mode" disabled><span>Selected only</span></label>
         </div>
-        <label for="padding">Padding</label>
-        <div class="input-unit"><input id="padding" type="number" min="0" step="0.001" value="0" required aria-describedby="padding-note"><span>sec</span></div>
-        <p id="padding-note" class="field-note">Before and after each segment, up to the nearest unselected caption.</p>
+        <fieldset class="padding-settings" aria-describedby="padding-note">
+          <legend>Padding (seconds)</legend>
+          <div class="padding-inputs">
+            <label for="padding-before">Before
+              <input id="padding-before" type="number" min="0" step="0.001" value="0" required>
+            </label>
+            <label for="padding-after">After
+              <input id="padding-after" type="number" min="0" step="0.001" value="0" required>
+            </label>
+          </div>
+          <p id="padding-note" class="field-note">Padding stops at the nearest unselected caption on each side.</p>
+        </fieldset>
       </fieldset>
       <fieldset>
         <legend>Caption style</legend>

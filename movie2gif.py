@@ -249,10 +249,11 @@ class MovieApp:
         video_id = body.get("video_id")
         if type(video_id) is not int or not isinstance(ids, list) or not ids or len(ids) > 10000 or any(type(item) is not int for item in ids):
             raise media.MediaError("Select at least one caption from the open video.")
-        padding = body.get("padding", 0)
-        if type(padding) not in (int, float) or not 0 <= padding < 1e12:
-            raise media.MediaError("Enter a nonnegative number of seconds for padding.")
-        padding_ms = round(padding * 1000)
+        legacy_padding = body.get("padding", 0)
+        padding = [body.get(f"padding_{side}", legacy_padding) for side in ("before", "after")]
+        if any(type(seconds) not in (int, float) or not 0 <= seconds < 1e12 for seconds in padding):
+            raise media.MediaError("Enter nonnegative numbers of seconds for before and after padding.")
+        before_ms, after_ms = (round(seconds * 1000) for seconds in padding)
         cut_mode = body.get("cut_mode", "continuous")
         if cut_mode not in ("continuous", "selected"):
             raise media.MediaError("Choose continuous footage or selected moments.")
@@ -261,8 +262,10 @@ class MovieApp:
             raise media.MediaError("Choose one of the listed aspect ratios.")
         remove_bars = body.get("remove_bars") is True
         selected_ids = sorted(set(ids))
-        video, captions, excluded = self.library.selection(video_id, selected_ids, include_neighbors=padding_ms > 0)
-        ranges = media.clip_ranges(captions, excluded, padding_ms, cut_mode, round(video["duration"] * 1000))
+        video, captions, excluded = self.library.selection(
+            video_id, selected_ids, include_neighbors=bool(before_ms or after_ms),
+        )
+        ranges = media.clip_ranges(captions, excluded, before_ms, after_ms, cut_mode, round(video["duration"] * 1000))
         preview = body.get("preview") is True
         extension = "mp4" if preview else body.get("format")
         if extension not in ("mp4", "gif"):
