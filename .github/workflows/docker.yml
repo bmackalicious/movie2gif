@@ -22,13 +22,13 @@ jobs:
     timeout-minutes: 12
     env:
       COMPOSE_PROJECT_NAME: movie2gif-smoke
-      MOVIE2GIF_MEDIA_DIR: ${{ runner.temp }}/movie2gif-media
     steps:
       - name: Check out the tested commit
         run: |
           git init -q
           git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+          printf 'MOVIE2GIF_MEDIA_DIR=%s\n' "$RUNNER_TEMP/movie2gif-media" >> "$GITHUB_ENV"
       - name: Build and run the container with synthetic captions
         run: |
           mkdir -p "$MOVIE2GIF_MEDIA_DIR"
