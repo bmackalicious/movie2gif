@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.0.14] - 2026-12-09T18:44:06-05:00
+
+- Clear the quote list from its header and see the cut count with the reference frames in Edit.
+- Search source files and sort them by title, path, caption count, duration, or size.
+
 ## [0.0.13] - 2026-12-09T15:07:06-05:00
 
 - Manage source files and change indexed subtitle tracks from the Sources tab.
