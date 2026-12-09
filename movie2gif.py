@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Event, Lock
+from threading import BoundedSemaphore, Event, Lock
 from time import monotonic
 from unicodedata import combining, normalize
 from urllib.parse import parse_qs, urlsplit
@@ -412,6 +412,7 @@ class MovieApp:
         self.previews = folder / "previews"
         self.scratch = folder / "work"
         self.exports = EXPORTS
+        self.frame_slots = BoundedSemaphore(2)
         for path in (self.previews, self.scratch, self.exports):
             path.mkdir(parents=True, exist_ok=True)
         self.indexing = IndexQueue(self.library, self.index_video, self.jobs.between_renders)
@@ -422,6 +423,24 @@ class MovieApp:
             name = f"video-{video['id']}.jpg"
             video["poster"] = f"/files/preview/{name}" if (self.previews / name).is_file() else None
         return videos
+
+    def quote_frame(self, cue_id, position):
+        rows, _ = self.library.quote_sources([cue_id])
+        cue = rows[cue_id]
+        output = self.previews / f"cue-{cue_id}-{position}.jpg"
+        with self.frame_slots:
+            path = media.source_path(cue["path"])
+            assert_same_file(path, cue)
+            if output.is_file():
+                return output
+            start, end = cue["start"], cue["end"]
+            milliseconds = {"start": start, "middle": (start + end) // 2, "end": max(start, end - 40)}[position]
+            with TemporaryDirectory(dir=self.previews) as scratch:
+                frame = Path(scratch) / "frame.jpg"
+                media.still_frame(path, cue["picture"], milliseconds, frame)
+                assert_same_file(path, cue)
+                frame.replace(output)
+        return output
 
     def begin_import(self, body):
         path = media.source_path(body.get("path"))
@@ -657,7 +676,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             self.get_resource()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
-        except (media.MediaError, ValueError) as error:
+        except (media.MediaError, ValueError, OSError) as error:
             self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
 
     def get_resource(self):
@@ -689,6 +708,8 @@ class LocalHandler(BaseHTTPRequestHandler):
             query = args.get("q", [""])[0]
             search = self.app.library.similar_search if args.get("similar") == ["1"] else self.app.library.search
             self.json_response(search(query))
+        elif match := re.fullmatch(r"/api/cues/(\d+)/frame/(start|middle|end)", path):
+            self.send_file(self.app.quote_frame(int(match[1]), match[2]))
         elif match := re.fullmatch(r"/api/videos/(\d+)/captions", path):
             offset = max(0, int(args.get("offset", [0])[0]))
             focus = int(args["focus"][0]) if "focus" in args else None

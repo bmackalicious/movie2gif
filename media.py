@@ -446,6 +446,16 @@ def window_input(path, start, end):
             "-protocol_whitelist", "file,crypto,data", "-i", path]
 
 
+def still_frame(path, picture, milliseconds, output, *, cancel=None):
+    run("ffmpeg", [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", f"{milliseconds / 1000:.6f}",
+        "-protocol_whitelist", "file,crypto,data", "-i", path, "-map", f"0:{picture}", "-frames:v", "1",
+        "-vf", scale_filter(320), "-q:v", "4", output,
+    ], timeout=45, cancel=cancel)
+    if not output.is_file():
+        raise MediaError("No frame was available at this time.")
+
+
 def render_source(path, picture, *, cancel=None):
     metadata = json.loads(run("ffprobe", [
         "-v", "error", "-protocol_whitelist", "file,crypto,data",

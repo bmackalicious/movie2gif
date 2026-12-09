@@ -14,6 +14,7 @@ const state = {
   exportDefaults: null, exportSettings: {},
   indexingVersion: "0", indexingPoll: null, indexingRequest: 0, queueAttention: "",
   searchQuery: "", similarSearch: false,
+  cuts: [], editMode: "timeline", tab: "search",
 };
 const releaseDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
@@ -70,10 +71,12 @@ function showSourceFrame() {
     player.removeAttribute("src");
     player.load();
   }
-  const poster = state.current?.poster;
+  const first = state.cuts[0]?.[0];
+  const poster = state.editMode === "quotes" ? (first && frameUrl(first, "middle")) : state.current?.poster;
   $("poster").hidden = !poster;
-  if (poster) $("poster").src = poster;
-  else $("poster").removeAttribute("src");
+  if (poster) {
+    if ($("poster").getAttribute("src") !== poster) $("poster").src = poster;
+  } else $("poster").removeAttribute("src");
   $("viewer-placeholder").hidden = Boolean(poster);
   $("viewer-status").hidden = !poster;
 }
@@ -108,6 +111,141 @@ function renderLibrary() {
     row.addEventListener("click", () => openVideo(video.id));
     library.append(row);
   }
+}
+
+function selectTab(name) {
+  state.tab = name;
+  for (const tab of document.querySelectorAll(".workspace-tabs [role=tab]")) {
+    const selected = tab.id === "tab-" + name;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = !selected;
+  }
+}
+
+function setEditorMode(mode) {
+  state.editMode = mode;
+  $("sequence-editor").hidden = mode !== "quotes";
+  $("timeline-editor").hidden = mode !== "timeline";
+  $("timeline-footage").hidden = mode !== "timeline";
+}
+
+function openQuoteEditor() {
+  setEditorMode("quotes");
+  $("movie-title").textContent = "Edit quote list";
+  selectTab("edit");
+  renderCutLists();
+  changeSelection();
+}
+
+function frameUrl(quote, position) {
+  return "/api/cues/" + quote.cue_id + "/frame/" + position;
+}
+
+function referenceFrames(quote, onlyQuote) {
+  const frames = create("div", "reference-frames");
+  const positions = onlyQuote ? ["start", "middle", "end"] : ["middle"];
+  for (const position of positions) {
+    const name = position[0].toUpperCase() + position.slice(1);
+    const figure = create("figure");
+    const image = create("img");
+    image.alt = name + " frame from " + quote.title;
+    image.loading = "lazy";
+    image.src = frameUrl(quote, position);
+    const label = create("figcaption", "", name);
+    image.addEventListener("error", () => { image.hidden = true; label.textContent = name + " frame unavailable"; });
+    figure.append(image, label);
+    frames.append(figure);
+  }
+  return frames;
+}
+
+function updateCuts() {
+  renderCutLists();
+  if (state.editMode === "quotes") changeSelection();
+}
+
+function addQuote(hit) {
+  if (state.cuts.length >= 250 || state.cuts.flat().length >= 500) {
+    message("quote-list-message", "This clip has reached the quote list limit.");
+    return;
+  }
+  state.cuts.push([{ ...hit, renderedText: hit.text }]);
+  message("quote-list-message", "Added quote from " + hit.title + ".");
+  updateCuts();
+}
+
+function cutButton(label, action, disabled = false) {
+  const button = create("button", "button ghost", label);
+  button.type = "button";
+  button.disabled = disabled;
+  button.addEventListener("click", action);
+  return button;
+}
+
+function renderCutList(container, editing, onlyQuote) {
+  container.replaceChildren();
+  state.cuts.forEach((cut, index) => {
+    const row = create("li");
+    const title = cut[0].title + (cut.length === 1 ? " · " + time(cut[0].start, true) : " · " + cut.length + " grouped quotes");
+    row.append(create("strong", "cut-title", title));
+    cut.forEach((quote, ordinal) => {
+      if (editing) {
+        const label = create("label", "", "Caption text · " + time(quote.start, true));
+        const text = create("textarea");
+        text.maxLength = 4000;
+        text.value = quote.renderedText;
+        text.id = `cut-${index}-quote-${ordinal}`;
+        label.htmlFor = text.id;
+        text.addEventListener("input", () => {
+          quote.renderedText = text.value;
+          $("quote-list").querySelector(`[data-cut="${index}"][data-quote="${ordinal}"]`).textContent = text.value;
+          changeSelection();
+        });
+        row.append(label, text, referenceFrames(quote, onlyQuote));
+      } else {
+        const text = create("p", "cut-quote", quote.renderedText);
+        text.dataset.cut = index;
+        text.dataset.quote = ordinal;
+        row.append(text);
+      }
+    });
+    const controls = create("div", "cut-actions");
+    const move = (direction) => {
+      state.cuts.splice(index, 1);
+      state.cuts.splice(index + direction, 0, cut);
+      updateCuts();
+    };
+    controls.append(cutButton("Move up", () => move(-1), index === 0),
+      cutButton("Move down", () => move(1), index === state.cuts.length - 1));
+    const previous = state.cuts[index - 1];
+    if (previous?.[0].video_id === cut[0].video_id && !cut.some(quote => previous.some(prior => prior.cue_id === quote.cue_id))) {
+      controls.append(cutButton("Group with previous", () => {
+        state.cuts.splice(index - 1, 2, [...previous, ...cut]);
+        updateCuts();
+      }));
+    }
+    if (cut.length > 1) {
+      controls.append(cutButton("Split group", () => {
+        state.cuts.splice(index, 1, ...cut.map(quote => [quote]));
+        updateCuts();
+      }, state.cuts.length + cut.length - 1 > 250));
+    }
+    controls.append(cutButton("Remove cut", () => {
+      state.cuts.splice(index, 1);
+      updateCuts();
+    }));
+    row.append(controls);
+    container.append(row);
+  });
+}
+
+function renderCutLists() {
+  const count = state.cuts.reduce((total, cut) => total + cut.length, 0);
+  $("edit-quotes").disabled = !count;
+  $("quote-list-count").textContent = count ? count + (count === 1 ? " quote" : " quotes") : "No quotes added";
+  renderCutList($("quote-list"), false, count === 1);
+  if (state.editMode === "quotes") renderCutList($("edit-cut-list"), true, count === 1);
 }
 
 async function loadLibrary() {
@@ -178,21 +316,29 @@ async function searchLibrary(similar = false) {
       }
     }
     for (const hit of results) {
+      const line = create("div", "search-hit");
       const row = create("button", "result-row");
       row.type = "button";
       row.append(create("strong", "", hit.text), create("small", "", hit.title + " · " + time(hit.start, true)));
       row.addEventListener("click", () => openVideo(hit.video_id, hit.cue_id));
-      $("results").append(row);
+      const add = create("button", "button secondary", "Add quote");
+      add.type = "button";
+      add.setAttribute("aria-label", "Add quote from " + hit.title + " at " + time(hit.start, true));
+      add.addEventListener("click", () => addQuote(hit));
+      line.append(row, add);
+      $("results").append(line);
     }
   } catch (error) {
     if (token === state.searchRequest) $("result-count").textContent = error.message;
   }
 }
 
-async function openVideo(id, cue = null, refresh = false) {
+async function openVideo(id, cue = null, refresh = false, switchTab = true) {
   const video = state.videos.find((item) => item.id === id);
   if (!video) return;
   const same = state.current?.id === id;
+  setEditorMode("timeline");
+  if (switchTab) selectTab("edit");
   if (!same || refresh) {
     state.current = video;
     state.selected.clear();
@@ -200,11 +346,11 @@ async function openVideo(id, cue = null, refresh = false) {
     state.captionRevision = null;
     $("caption-list").replaceChildren();
     $("pagination").hidden = true;
-    $("movie-title").textContent = video.title;
-    const source = video.track.bitmap ? "Image captions converted locally" : "Embedded text captions";
-    $("movie-meta").textContent = time(video.duration * 1000) + " · " + source;
-    changeSelection();
   }
+  $("movie-title").textContent = video.title;
+  const source = video.track.bitmap ? "Image captions converted locally" : "Embedded text captions";
+  $("movie-meta").textContent = time(video.duration * 1000) + " · " + source;
+  changeSelection();
   renderLibrary();
   await loadTimeline(same && !refresh && cue === null ? state.offset : 0, cue);
 }
@@ -329,7 +475,7 @@ function saveProfileChanges() {
 }
 
 function updateActions() {
-  const locked = !state.selected.size || state.rendering;
+  const locked = (state.editMode === "quotes" ? !state.cuts.length : !state.selected.size) || state.rendering;
   $("preview").disabled = locked;
   $("export").disabled = locked;
   $("cancel-render").hidden = !state.renderJob;
@@ -353,8 +499,14 @@ function changeSelection() {
   const count = selected.length;
   $("caption-summary").textContent = count
     ? count + (count === 1 ? " caption selected" : " captions selected") : "Select the lines you want on screen.";
-  $("range").hidden = !count;
-  if (count) {
+  if (state.editMode === "quotes") {
+    const length = state.cuts.length;
+    $("movie-meta").textContent = length ? length + (length === 1 ? " cut" : " cuts") : "Add quotes in Search to make a clip.";
+    $("range").hidden = true;
+  } else {
+    $("range").hidden = !count;
+  }
+  if (count && state.editMode === "timeline") {
     const start = Math.min(...selected.map((cue) => cue.start));
     const end = Math.max(...selected.map((cue) => cue.end));
     $("range").textContent = time(start, true) + " – " + time(end, true);
@@ -394,7 +546,8 @@ async function cancelRender() {
 }
 
 async function renderClip(preview) {
-  if (!state.current || !state.selected.size || state.rendering) return;
+  const quotes = state.editMode === "quotes";
+  if (state.rendering || (quotes ? !state.cuts.length : !state.current || !state.selected.size)) return;
   const profile = currentProfile();
   const gif = format() === "gif";
   const settings = [fields.size, fields["padding-before"], fields["padding-after"]];
@@ -414,7 +567,8 @@ async function renderClip(preview) {
   message("render-status", "Preparing clip…");
   try {
     const body = {
-      video_id: state.current.id, captions: [...state.selected.keys()], revision: state.captionRevision,
+      ...(quotes ? { cuts: state.cuts.map(cut => cut.map(quote => ({ id: quote.cue_id, text: quote.renderedText }))) }
+        : { video_id: state.current.id, captions: [...state.selected.keys()], revision: state.captionRevision }),
       font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
       cut_mode: fields["selected-mode"].checked ? "selected" : "continuous",
       padding_before: Number(fields["padding-before"].value),
@@ -725,6 +879,24 @@ async function indexVideo(event) {
 }
 
 let delay;
+function goToTab(name) {
+  if (name === "edit" && state.cuts.length && state.editMode !== "quotes") openQuoteEditor();
+  else selectTab(name);
+}
+
+const tabs = [...document.querySelectorAll(".workspace-tabs [role=tab]")];
+tabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => goToTab(tab.id.slice(4)));
+  tab.addEventListener("keydown", (event) => {
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const target = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1)
+      : tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+    goToTab(target.id.slice(4));
+    target.focus();
+  });
+});
+$("edit-quotes").addEventListener("click", openQuoteEditor);
 fields.search.addEventListener("input", () => {
   state.searchRequest++;
   clearTimeout(delay);
@@ -800,7 +972,7 @@ $("probe").addEventListener("click", checkFile);
 $("import-form").addEventListener("submit", indexVideo);
 
 loadLibrary().then(() => {
-  if (state.videos.length) openVideo(state.videos[0].id);
+  if (state.videos.length) openVideo(state.videos[0].id, null, false, false);
 }).catch((error) => {
   $("library-message").hidden = false;
   $("library-message").textContent = error.message;
