@@ -166,9 +166,10 @@ class Library:
     def listing(self):
         with self.connection() as db:
             rows = db.execute("""
-                SELECT v.id, v.title, v.path, v.duration, v.track, COUNT(c.id) AS cue_count
-                FROM videos v LEFT JOIN captions c ON c.video_id = v.id
-                GROUP BY v.id ORDER BY v.title COLLATE NOCASE, v.id
+                SELECT v.id, v.title, v.path, v.size, v.duration, v.track,
+                    (SELECT count(*) FROM captions WHERE video_id=v.id) AS cue_count,
+                    (SELECT count(*) FROM source_cues WHERE video_id=v.id) AS caption_count
+                FROM videos v ORDER BY v.title COLLATE NOCASE, v.id
             """).fetchall()
         return [dict(row) | {"track": json.loads(row["track"])} for row in rows]
 

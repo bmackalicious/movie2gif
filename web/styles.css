@@ -59,9 +59,17 @@ input, select { min-width: 0; }
 .workspace-tabs { display: flex; gap: 8px; padding: 10px clamp(20px, 3.3vw, 56px); background: var(--surface); border-bottom: 1px solid var(--line); }
 .workspace-tabs [aria-selected="true"] { background: var(--soft); color: var(--accent-dark); }
 .workspace { max-width: 1460px; margin: 0 auto; padding: 26px clamp(20px, 3.3vw, 56px) 44px; }
-.search-workspace, .edit-workspace { display: grid; gap: 20px; align-items: start; }
+.search-workspace, .edit-workspace, .sources-workspace { display: grid; gap: 20px; align-items: start; }
 .search-workspace { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 .edit-workspace { grid-template-columns: minmax(0, 1fr) minmax(230px, 310px); }
+.sources-workspace { grid-template-columns: minmax(0, 1fr) minmax(230px, 320px); }
+.sources-workspace .index-queue { margin: 0; padding: 16px; }
+.source-list { display: grid; margin-top: 9px; }
+.source-row { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 13px 0; }
+.source-row + .source-row { border-top: 1px solid var(--line); }
+.source-details { min-width: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.source-details small, .source-details p { color: var(--muted); font-size: 12px; }
+.source-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; }
 .sidebar, .caption-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
 .sidebar { padding: 17px; }
 .panel-heading, .caption-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -74,18 +82,13 @@ input:not([type=radio], [type=checkbox]), select { width: 100%; min-height: 38px
 .search-form input[type=search] { padding-left: 32px; }
 input::placeholder { color: #80778e; }
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
-.video-list { display: grid; gap: 7px; }
-.search-results:not([hidden]) + .video-list { margin-top: 15px; border-top: 1px solid var(--line); padding-top: 10px; }
-.video-row, .result-row {
+.result-row {
   display: flex; width: 100%; text-align: left; color: inherit; border: 1px solid transparent;
   padding: 8px; align-items: center; gap: 9px; background: transparent; border-radius: 9px;
 }
-.video-row:hover, .result-row:hover { background: #f7f4ff; }
-.video-row.active { background: var(--soft); border-color: #e7dcff; }
-.video-thumb { flex: 0 0 44px; width: 44px; height: 35px; display: grid; place-items: center; color: #ddd1fb; background: #2d233e; border-radius: 5px; overflow: hidden; }
-.video-thumb img { width: 100%; height: 100%; object-fit: cover; }
-.video-row strong, .result-row strong { display: block; font-size: 13px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
-.video-row small, .result-row small { display: block; margin-top: 4px; color: var(--muted); font-size: 11.5px; }
+.result-row:hover { background: #f7f4ff; }
+.result-row strong { display: block; font-size: 13px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
+.result-row small { display: block; margin-top: 4px; color: var(--muted); font-size: 11.5px; }
 .search-results { margin-top: 16px; border-top: 1px solid var(--line); }
 .list-label { margin: 11px 0 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
 #results { max-height: 510px; overflow: auto; }
@@ -257,11 +260,11 @@ dialog::backdrop { background: #19102f75; backdrop-filter: blur(2px); }
 .release li + li { margin-top: 4px; }
 
 @media (max-width: 1120px) {
-  .search-workspace, .edit-workspace { gap: 14px; }
+  .search-workspace, .edit-workspace, .sources-workspace { gap: 14px; }
   .sidebar { padding: 13px; }
 }
 @media (max-width: 750px) {
-  .search-workspace, .edit-workspace { grid-template-columns: minmax(0, 1fr); }
+  .search-workspace, .edit-workspace, .sources-workspace { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
   .masthead { height: 62px; }
@@ -269,6 +272,8 @@ dialog::backdrop { background: #19102f75; backdrop-filter: blur(2px); }
   .header-actions { gap: 4px; }
   .workspace { padding-top: 17px; }
   .editor, .sidebar { width: 100%; }
+  .source-row { display: grid; }
+  .source-actions { justify-content: start; }
   .editor-heading { align-items: start; }
   .time-chip { white-space: normal; text-align: right; }
   .caption-list { max-height: 280px; }

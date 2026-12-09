@@ -107,3 +107,25 @@ class IndexQueueTests(unittest.TestCase):
         release_render.set()
         self.wait_until(lambda: second.status()["counts"] == {"indexed": 2})
         self.assertEqual(self.operations, [("a.mkv", 1), ("b.mkv", 1)])
+
+    def test_switching_tracks_replaces_the_index_even_when_the_file_is_unchanged(self):
+        source = self.file("ambiguous.mkv")
+
+        def index(path, info, track, progress, cancel):
+            cues = [{"start": index * 900, "end": index * 900 + 600, "text": track["title"]}
+                    for index in range(track["index"])]
+            return self.library.index_video(info, track, [cues])
+
+        queue = IndexQueue(self.library, index, lambda claim: claim())
+        self.addCleanup(queue.close)
+        job = queue.add_video(source, 1)
+        self.wait_until(lambda: queue.read(job)["state"] == "done")
+        self.assertEqual(self.library.listing()[0]["caption_count"], 1)
+
+        job = queue.add_video(source, 2)
+        self.wait_until(lambda: queue.read(job)["state"] == "done")
+        video, = self.library.listing()
+        self.assertEqual(video["track"]["index"], 2)
+        self.assertEqual(video["caption_count"], 2)
+        self.assertEqual(video["cue_count"], 1)
+        self.assertFalse(self.library.search("English"))

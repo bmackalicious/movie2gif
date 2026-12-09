@@ -16,7 +16,7 @@ const state = {
   searchQuery: "", similarSearch: false,
   cuts: [], editMode: "timeline", tab: "search",
   historyCursor: null, historyRequest: 0, sourceRequest: 0, relink: null,
-  renderStatus: "render-status",
+  renderStatus: "render-status", trackRequest: 0, trackSource: null,
 };
 const releaseDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
@@ -88,30 +88,69 @@ function renderLibrary() {
   library.replaceChildren();
   const count = state.videos.length;
   $("library-count").textContent = count ? count + (count === 1 ? " video" : " videos") : "No videos";
+  $("sources-count").textContent = count ? count + (count === 1 ? " indexed source" : " indexed sources") : "No indexed sources";
   if (!count) library.append(create("p", "empty-text", "Add a video to make its captions searchable."));
   for (const video of state.videos) {
-    const row = create("button", "video-row");
-    row.type = "button";
-    if (video.id === state.current?.id) {
-      row.classList.add("active");
-      row.setAttribute("aria-current", "true");
-    }
-    const thumb = create("span", "video-thumb");
-    if (video.poster) {
-      const image = create("img");
-      image.src = video.poster;
-      image.alt = "";
-      thumb.append(image);
-    } else {
-      thumb.textContent = "▷";
-      thumb.setAttribute("aria-hidden", "true");
-    }
-    const label = create("span");
-    label.append(create("strong", "", video.title), create("small", "", video.cue_count.toLocaleString() + " captions"));
-    row.append(thumb, label);
-    row.title = video.path;
-    row.addEventListener("click", () => openVideo(video.id));
+    const row = create("article", "source-row");
+    const details = create("div", "source-details");
+    const captions = video.caption_count.toLocaleString() + (video.caption_count === 1 ? " caption" : " captions");
+    const size = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(video.size / 1e6) + " MB";
+    details.append(create("strong", "", video.title), create("p", "", video.path),
+      create("small", "", [captions, time(video.duration * 1000), size].join(" · ")),
+      create("small", "", "Indexed track · " + trackLabel(video.track)));
+    const actions = create("div", "source-actions");
+    const browse = cutButton("Browse captions", () => openVideo(video.id));
+    const reindex = cutButton("Change track", () => openTrackDialog(video));
+    browse.setAttribute("aria-label", "Browse captions for " + video.title);
+    reindex.setAttribute("aria-label", "Change subtitle track for " + video.title);
+    actions.append(browse, reindex);
+    row.append(details, actions);
     library.append(row);
+  }
+}
+
+async function openTrackDialog(video) {
+  const dialog = $("source-track-dialog");
+  const token = ++state.trackRequest;
+  state.trackSource = video;
+  $("source-track-title").textContent = video.title;
+  $("source-track-current").textContent = "Indexed track · " + trackLabel(video.track);
+  const choices = $("source-track-choice");
+  choices.replaceChildren();
+  choices.disabled = true;
+  $("source-track-submit").disabled = true;
+  message("source-track-status", "Reading available subtitle tracks…");
+  dialog.showModal();
+  try {
+    const source = await api("/api/probe", { path: video.path });
+    if (token !== state.trackRequest || !dialog.open) return;
+    const alternatives = source.tracks.filter(track => track.index !== video.track.index);
+    choices.replaceChildren(new Option("Choose a different subtitle track", ""), ...alternatives.map(trackOption));
+    choices.disabled = !alternatives.length;
+    message("source-track-status", alternatives.length ? "" : "No other subtitle tracks are available.");
+  } catch (error) {
+    if (token === state.trackRequest && dialog.open) message("source-track-status", error.message, true);
+  }
+}
+
+async function reindexSource(event) {
+  event.preventDefault();
+  const video = state.trackSource;
+  const choices = $("source-track-choice");
+  if (!video || !choices.value || choices.disabled) return;
+  const track = Number(choices.value);
+  choices.disabled = true;
+  $("source-track-submit").disabled = true;
+  try {
+    await api("/api/import", { path: video.path, track });
+    $("source-track-dialog").close();
+    $("index-queue").open = true;
+    message("queue-message", "Queued a new subtitle track for " + video.title + ".");
+    await refreshQueue();
+  } catch (error) {
+    message("source-track-status", error.message, true);
+    choices.disabled = false;
+    $("source-track-submit").disabled = false;
   }
 }
 
@@ -829,6 +868,7 @@ async function indexFolder() {
       folder: state.browseFolder, type: $("browse-type").value, recursive: $("index-subfolders").checked,
     });
     $("import-dialog").close();
+    selectTab("sources");
     $("index-queue").open = true;
     await refreshQueue();
   } catch (error) {
@@ -838,12 +878,19 @@ async function indexFolder() {
   }
 }
 
-function trackOption(track) {
+function trackLabel(track) {
+  if (track.index === undefined) return "Unknown track";
   const names = { eng: "English", spa: "Spanish", deu: "German", fra: "French", und: "Language unspecified" };
   const type = track.codec === "hdmv_pgs_subtitle" ? "PGS image" : (track.bitmap ? "Image" : "Text");
   const flags = track.forced ? " · forced" : "";
   const title = track.title ? " · " + track.title : "";
-  return new Option(track.ordinal + " · " + (names[track.language] || track.language) + " · " + type + flags + title, track.index);
+  const number = track.ordinal ?? "Stream " + track.index;
+  const language = names[track.language] || track.language || "Language unspecified";
+  return number + " · " + language + " · " + type + flags + title;
+}
+
+function trackOption(track) {
+  return new Option(trackLabel(track), track.index);
 }
 
 function queueItem(path, note) {
@@ -1056,6 +1103,9 @@ $("history-favorites").addEventListener("change", () => loadHistory());
 $("history-older").addEventListener("click", () => loadHistory(true));
 $("history-cancel").addEventListener("click", cancelRender);
 $("history-source-close").addEventListener("click", () => $("history-source-dialog").close());
+$("source-track-close").addEventListener("click", () => $("source-track-dialog").close());
+$("source-track-choice").addEventListener("change", (event) => { $("source-track-submit").disabled = !event.target.value; });
+$("source-track-form").addEventListener("submit", reindexSource);
 fields.search.addEventListener("input", () => {
   state.searchRequest++;
   clearTimeout(delay);

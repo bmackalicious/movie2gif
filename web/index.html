@@ -21,6 +21,7 @@
     <button type="button" class="button ghost" role="tab" id="tab-search" aria-controls="panel-search" aria-selected="true">Search</button>
     <button type="button" class="button ghost" role="tab" id="tab-edit" aria-controls="panel-edit" aria-selected="false" tabindex="-1">Edit</button>
     <button type="button" class="button ghost" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1">History</button>
+    <button type="button" class="button ghost" role="tab" id="tab-sources" aria-controls="panel-sources" aria-selected="false" tabindex="-1">Sources</button>
   </nav>
 
   <main class="workspace">
@@ -33,18 +34,10 @@
         <input id="search" type="search" maxlength="240" placeholder="Search captions…" autocomplete="off">
       </form>
       <div id="library-message" class="notice" hidden></div>
-      <details id="index-queue" class="index-queue" hidden>
-        <summary id="queue-summary">Indexing queue</summary>
-        <div id="queue-scans" class="queue-scans"></div>
-        <div id="queue-active" class="queue-active"></div>
-        <div id="queue-attention" class="queue-attention"></div>
-        <p id="queue-message" class="status" role="status"></p>
-      </details>
       <section id="search-results" class="search-results" aria-label="Search results" hidden>
         <div class="list-label" id="result-count"></div>
         <div id="results"></div>
       </section>
-      <div id="videos" class="video-list"></div>
     </aside>
     <section class="sidebar quote-list-panel" aria-labelledby="quote-list-title">
       <div class="panel-heading">
@@ -196,6 +189,19 @@
       <div id="history-entries" class="history-grid" aria-live="polite"></div>
       <button type="button" class="button secondary" id="history-older" hidden>Load older exports</button>
     </section>
+    <section class="sources-workspace" id="panel-sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
+      <section class="sidebar" aria-labelledby="sources-title">
+        <div class="panel-heading"><div><h2 id="sources-title">Source files</h2><p id="sources-count"></p></div></div>
+        <div id="videos" class="source-list"></div>
+      </section>
+      <details id="index-queue" class="sidebar index-queue" hidden>
+        <summary id="queue-summary">Indexing queue</summary>
+        <div id="queue-scans" class="queue-scans"></div>
+        <div id="queue-active" class="queue-active"></div>
+        <div id="queue-attention" class="queue-attention"></div>
+        <p id="queue-message" class="status" role="status"></p>
+      </details>
+    </section>
   </main>
 
   <dialog id="long-clip-dialog" aria-labelledby="long-clip-title" aria-describedby="long-clip-message">
@@ -213,6 +219,19 @@
     </div>
     <p id="history-source-status" class="status" role="status"></p>
     <div id="history-sources"></div>
+  </dialog>
+  <dialog id="source-track-dialog" aria-labelledby="source-track-title">
+    <div class="dialog-heading">
+      <h2 id="source-track-title">Choose a subtitle track</h2>
+      <button type="button" class="button ghost" id="source-track-close" aria-label="Close track selection">✕</button>
+    </div>
+    <form id="source-track-form">
+      <p id="source-track-current" class="subline"></p>
+      <label for="source-track-choice">Subtitle track for reindexing</label>
+      <select id="source-track-choice" required disabled></select>
+      <p id="source-track-status" class="status" role="status"></p>
+      <div class="dialog-actions"><button type="submit" class="button primary" id="source-track-submit" disabled>Reindex captions</button></div>
+    </form>
   </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <form id="import-form">
