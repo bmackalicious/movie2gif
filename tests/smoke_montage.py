@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 import json
+from pathlib import Path
 from time import monotonic, sleep
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -84,7 +85,7 @@ def main():
     completed(api(route, {"source": 1, "original": original, "path": args.beta}), error="does not match")
     completed(api(route, {"source": 1, "original": original, "path": args.replacement}))
     changed = api(f"/api/history/{export_id}")["sources"][1]
-    assert changed["status"] == "ready" and changed["path"] == args.replacement, changed
+    assert changed["status"] == "ready" and Path(changed["path"]) == Path(args.replacement), changed
     restored = completed(api(f"/api/history/{export_id}/render", {}), export=True)
     assert restored["history_id"] == export_id and restored["url"] != rendered["mp4"]["url"], restored
     assert restored["segments"] == rendered["mp4"]["segments"], restored
