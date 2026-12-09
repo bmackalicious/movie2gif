@@ -72,7 +72,9 @@ class IndexQueue:
                 WHERE state!='running' RETURNING id
             """, (uuid4().hex, str(path), time_ns(), track)).fetchone()
             if row is None:
-                row = db.execute("SELECT id FROM index_files WHERE path=?", (str(path),)).fetchone()
+                row = db.execute("SELECT id,requested_track FROM index_files WHERE path=?", (str(path),)).fetchone()
+                if row["requested_track"] != track:
+                    raise media.MediaError("This video is already being indexed. Wait for it to finish before changing tracks.")
         self.wake.set()
         return row["id"]
 

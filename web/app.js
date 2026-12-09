@@ -94,7 +94,9 @@ function renderLibrary() {
     const row = create("article", "source-row");
     const details = create("div", "source-details");
     const captions = video.caption_count.toLocaleString() + (video.caption_count === 1 ? " caption" : " captions");
-    const size = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(video.size / 1e6) + " MB";
+    const unit = video.size < 1e6 ? "kilobyte" : "megabyte";
+    const size = new Intl.NumberFormat(undefined, { style: "unit", unit, maximumFractionDigits: 1 })
+      .format(video.size / (unit === "kilobyte" ? 1e3 : 1e6));
     details.append(create("strong", "", video.title), create("p", "", video.path),
       create("small", "", [captions, time(video.duration * 1000), size].join(" · ")),
       create("small", "", "Indexed track · " + trackLabel(video.track)));
@@ -1030,6 +1032,14 @@ async function refreshQueue() {
       state.indexingVersion = queue.library_version;
       state.videos = videos;
       renderLibrary();
+      const current = state.current && videos.find(video => video.id === state.current.id);
+      if (current && current.caption_revision !== state.current.caption_revision) {
+        state.current = current;
+        loadTimeline(0);
+        if (state.cuts.some(cut => cut.some(quote => quote.video_id === current.id)) && !state.rendering) {
+          message("render-status", "Captions were reindexed for " + current.title + ". Add fresh quotes from this source before exporting.");
+        }
+      }
       if (state.searchQuery && state.searchQuery === fields.search.value.trim()) searchLibrary(state.similarSearch);
     }
   } catch (error) {

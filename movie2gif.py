@@ -169,7 +169,8 @@ class Library:
             rows = db.execute("""
                 SELECT v.id, v.title, v.path, v.size, v.duration, v.track,
                     (SELECT count(*) FROM captions WHERE video_id=v.id) AS cue_count,
-                    (SELECT count(*) FROM source_cues WHERE video_id=v.id) AS caption_count
+                    (SELECT count(*) FROM source_cues WHERE video_id=v.id) AS caption_count,
+                    (SELECT max(id) FROM source_cues WHERE video_id=v.id) AS caption_revision
                 FROM videos v ORDER BY v.title COLLATE NOCASE, v.id
             """).fetchall()
         return [dict(row) | {"track": json.loads(row["track"])} for row in rows]
