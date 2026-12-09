@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
 
+from indexing import IndexQueue, QUEUE_MIGRATION
 import media
 
 
@@ -146,7 +147,7 @@ class Library:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            for migration in (SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION)[version:]:
+            for migration in (SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION, QUEUE_MIGRATION)[version:]:
                 db.executescript(migration)
 
     @contextmanager
@@ -168,6 +169,14 @@ class Library:
                 GROUP BY v.id ORDER BY v.title COLLATE NOCASE, v.id
             """).fetchall()
         return [dict(row) | {"track": json.loads(row["track"])} for row in rows]
+
+    def indexed_source(self, path):
+        with self.connection() as db:
+            row = db.execute("""
+                SELECT id,size,modified,track,(SELECT count(*) FROM captions WHERE video_id=v.id) AS cue_count
+                FROM videos v WHERE path=?
+            """, (path,)).fetchone()
+        return dict(row) | {"track": json.loads(row["track"])} if row else None
 
     def index_video(self, info, track, groups):
         with self.connection() as db:
@@ -289,6 +298,13 @@ class Jobs:
         self.lock = Lock()
         self.items = {}
 
+    def between_renders(self, claim):
+        with self.lock:
+            if not any(job["cancel"] is not None and job["state"] in {"queued", "running", "cancelling"}
+                       for job in self.items.values()):
+                return claim()
+        return None
+
     def start(self, key, target, *, discard=None):
         with self.lock:
             for job_id, job in list(self.items.items()):
@@ -376,37 +392,46 @@ class MovieApp:
         self.exports = EXPORTS
         for path in (self.previews, self.scratch, self.exports):
             path.mkdir(parents=True, exist_ok=True)
+        self.indexing = IndexQueue(self.library, self.index_video, self.jobs.between_renders)
+
+    def videos(self):
+        videos = self.library.listing()
+        for video in videos:
+            name = f"video-{video['id']}.jpg"
+            video["poster"] = f"/files/preview/{name}" if (self.previews / name).is_file() else None
+        return videos
 
     def begin_import(self, body):
         path = media.source_path(body.get("path"))
         track_index = body.get("track")
         if type(track_index) is not int:
             raise media.MediaError("Choose a subtitle track to index.")
+        return self.indexing.add_video(path, track_index)
 
-        def index_video(job_id, progress, _cancel):
-            progress("Checking the video and subtitle track…")
-            info = media.probe(path)
-            track = next((track for track in info["tracks"] if track["index"] == track_index), None)
-            if not track:
-                raise media.MediaError("This track is no longer available. Check the file again.")
-            with TemporaryDirectory(dir=self.scratch) as folder:
-                groups = media.extract_captions(path, track, Path(folder), info["duration"], progress)
+    def index_video(self, path, info, track, progress, cancel):
+        with TemporaryDirectory(dir=self.scratch) as folder:
+            scratch = Path(folder)
+            groups = media.extract_captions(path, track, scratch, info["duration"], progress, cancel=cancel)
             assert_same_file(path, info)
-            progress("Saving the searchable captions…")
-            indexed = self.library.index_video(info, track, groups)
-            poster_time = min(60, info["duration"] * 0.15)
-            poster = self.previews / f"video-{indexed['video_id']}.jpg"
+            progress("Creating a preview image…")
+            poster = scratch / "poster.jpg"
             try:
-                progress("Creating a preview image…")
                 media.run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                                    "-ss", poster_time, "-protocol_whitelist", "file,crypto,data",
+                                    "-ss", min(60, info["duration"] * 0.15), "-protocol_whitelist", "file,crypto,data",
                                     "-i", path, "-map", f"0:{info['picture']}", "-frames:v", "1",
-                                    "-vf", "scale=960:-2", "-q:v", "3", poster], timeout=45)
+                                    "-vf", "scale=960:-2", "-q:v", "3", poster], timeout=45, cancel=cancel)
             except media.MediaError:
                 pass
-            return indexed
-
-        return self.jobs.start(("import", str(path)), index_video)
+            assert_same_file(path, info)
+            media.check_cancelled(cancel)
+            progress("Saving the searchable captions…")
+            indexed = self.library.index_video(info, track, groups)
+            if poster.is_file():
+                try:
+                    poster.replace(self.previews / f"video-{indexed['video_id']}.jpg")
+                except OSError:
+                    pass
+        return indexed
 
     def begin_render(self, body):
         ids = body.get("captions")
@@ -492,6 +517,10 @@ class LocalHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return host in allowed and (not origin or origin == f"http://{host}")
 
+    def require_media_root(self):
+        if self.server.server_address[0] != "127.0.0.1" and not os.environ.get("MOVIE2GIF_MEDIA_ROOT"):
+            raise media.MediaError("Set MOVIE2GIF_MEDIA_ROOT to browse folders on a network server.")
+
     def json_response(self, value, status=HTTPStatus.OK):
         content = json.dumps(value, ensure_ascii=False).encode()
         self.send_response(status)
@@ -556,22 +585,21 @@ class LocalHandler(BaseHTTPRequestHandler):
         if path in ("/", "/styles.css", "/app.js"):
             self.send_file(STATIC / ("index.html" if path == "/" else path[1:]))
         elif path == "/api/state":
-            videos = self.app.library.listing()
-            for video in videos:
-                name = f"video-{video['id']}.jpg"
-                video["poster"] = f"/files/preview/{name}" if (self.app.previews / name).is_file() else None
             sample_setting = os.environ.get("MOVIE2GIF_SAMPLE")
             sample = Path(sample_setting) if sample_setting else None
-            self.json_response({"videos": videos, "tools": media.available_tools(),
+            self.json_response({"videos": self.app.videos(), "tools": media.available_tools(),
                                 "fonts": media.FONTS,
                                 "sample": str(sample) if sample and sample.is_absolute() and sample.is_file() else None,
                                 "video_types": sorted(media.VIDEO_EXTENSIONS),
                                 "export_profiles": media.EXPORT_PROFILES,
                                 "releases": release_history()})
         elif path == "/api/video-files":
-            if self.server.server_address[0] != "127.0.0.1" and not os.environ.get("MOVIE2GIF_MEDIA_ROOT"):
-                raise media.MediaError("Set MOVIE2GIF_MEDIA_ROOT to browse folders on a network server.")
+            self.require_media_root()
             self.json_response(media.browse_videos(args.get("folder", [""])[0], args.get("type", [""])[0]))
+        elif path == "/api/videos":
+            self.json_response(self.app.videos())
+        elif path == "/api/indexing":
+            self.json_response(self.app.indexing.status())
         elif path == "/api/search":
             query = args.get("q", [""])[0]
             search = self.app.library.similar_search if args.get("similar") == ["1"] else self.app.library.search
@@ -582,7 +610,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             cue = int(args["cue"][0]) if "cue" in args else None
             self.json_response(self.app.library.timeline(int(match[1]), offset, focus, cue))
         elif match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})", path):
-            job = self.app.jobs.read(match[1])
+            job = self.app.jobs.read(match[1]) or self.app.indexing.read(match[1])
             self.json_response(job or {"error": "This job has expired."}, HTTPStatus.OK if job else HTTPStatus.NOT_FOUND)
         elif match := re.fullmatch(r"/files/(preview|export)/([\w-]+\.(?:mp4|gif|jpg))", path, flags=re.ASCII):
             folder = self.app.previews if match[1] == "preview" else self.app.exports
@@ -605,6 +633,20 @@ class LocalHandler(BaseHTTPRequestHandler):
                 self.json_response(media.probe(media.source_path(body.get("path"))))
             elif self.path == "/api/import":
                 self.json_response({"job": self.app.begin_import(body)}, HTTPStatus.ACCEPTED)
+            elif self.path == "/api/indexing/folders":
+                self.require_media_root()
+                folder = media.folder_path(body.get("folder"))
+                extension = body.get("type", "")
+                if not isinstance(extension, str) or extension and extension not in media.VIDEO_EXTENSIONS:
+                    raise media.MediaError("Choose a supported video file type.")
+                self.app.indexing.add_folder(folder, extension, body.get("recursive") is not False)
+                self.json_response({}, HTTPStatus.ACCEPTED)
+            elif match := re.fullmatch(r"/api/indexing/files/([0-9a-f]{32})/retry", self.path):
+                track = body.get("track")
+                if track is not None and type(track) is not int:
+                    raise media.MediaError("Choose a subtitle track to index.")
+                self.app.indexing.retry(match[1], track)
+                self.json_response({}, HTTPStatus.ACCEPTED)
             elif self.path == "/api/render":
                 result = self.app.begin_render(body)
                 self.json_response(result, HTTPStatus.ACCEPTED if "job" in result else HTTPStatus.OK)
@@ -655,6 +697,7 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            server.app.indexing.close()
             server.app.jobs.pool.shutdown(cancel_futures=True)
 
 

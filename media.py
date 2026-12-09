@@ -159,6 +159,22 @@ def configured_media_root():
     return Path(setting).resolve() if setting else None
 
 
+def folder_path(value):
+    if not isinstance(value, str) or not value.strip():
+        raise MediaError("Choose a folder to scan.")
+    folder = Path(value.strip().strip('"'))
+    if not folder.is_absolute():
+        raise MediaError("Enter the full path to a folder.")
+    try:
+        folder = folder.resolve()
+    except (OSError, RuntimeError, ValueError) as error:
+        raise MediaError("The folder path could not be resolved.") from error
+    root = configured_media_root()
+    if root is not None and not folder.is_relative_to(root):
+        raise MediaError("Choose a folder under the configured media directory.")
+    return folder
+
+
 def browse_videos(value, extension):
     if extension and extension not in VIDEO_EXTENSIONS:
         raise MediaError("Choose a supported video file type.")
@@ -175,12 +191,7 @@ def browse_videos(value, extension):
             return {"folder": "", "parent": None, "entries": [
                 {"name": drive, "path": drive, "directory": True} for drive in drives
             ]}
-        folder = Path(value) if value else root or Path.home()
-        if not folder.is_absolute():
-            raise MediaError("Enter the full path to a folder.")
-        folder = folder.resolve()
-        if root is not None and not folder.is_relative_to(root):
-            raise MediaError("Choose a folder under the configured media directory.")
+        folder = folder_path(value or str(root or Path.home()))
         entries = []
         with os.scandir(folder) as children:
             for child in children:
@@ -230,11 +241,11 @@ def source_path(value):
     return path
 
 
-def probe(path):
+def probe(path, *, cancel=None):
     data = json.loads(run("ffprobe", [
         "-v", "error", "-protocol_whitelist", "file,crypto,data",
         "-show_format", "-show_streams", "-of", "json", str(path),
-    ], timeout=75))
+    ], timeout=75, cancel=cancel))
     streams = data.get("streams", [])
     picture = next((item for item in streams if item.get("codec_type") == "video"
                     and not item.get("disposition", {}).get("attached_pic")), None)
@@ -287,7 +298,7 @@ def read_captions(source):
 
 
 def group_captions(captions):
-    """Join continuing lines for phrase search while retaining each original interval."""
+    """Join continuing lines for the timeline and retain each original interval."""
     groups = []
     for caption in captions:
         previous = groups[-1][-1] if groups else None
@@ -303,7 +314,7 @@ def group_captions(captions):
     return groups
 
 
-def extract_caption_track(arguments, output, duration, message, progress):
+def extract_caption_track(arguments, output, duration, message, progress, *, cancel=None):
     progress(message)
     last_percentage = 0
 
@@ -318,12 +329,12 @@ def extract_caption_track(arguments, output, duration, message, progress):
                 progress(message, percentage)
 
     if duration > 0:
-        run("ffmpeg", ["-progress", "pipe:1", *arguments, output], on_stdout=report_time)
+        run("ffmpeg", ["-progress", "pipe:1", *arguments, output], on_stdout=report_time, cancel=cancel)
     else:
-        run("ffmpeg", [*arguments, output])
+        run("ffmpeg", [*arguments, output], cancel=cancel)
 
 
-def extract_captions(path, track, directory, duration, progress):
+def extract_captions(path, track, directory, duration, progress, *, cancel=None):
     arguments = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                  "-protocol_whitelist", "file,crypto,data", "-i", path, "-map", f"0:{track['index']}"]
     if track["bitmap"]:
@@ -341,7 +352,7 @@ def extract_captions(path, track, directory, duration, progress):
         # Remux just the requested stream so the OCR tool never guesses between tracks.
         source = directory / ("track.sup" if track["codec"] == "hdmv_pgs_subtitle" else "track.mkv")
         extract_caption_track([*arguments, "-c:s", "copy"], source, duration,
-                              "Reading subtitle images from the video…", progress)
+                              "Reading subtitle images from the video…", progress, cancel=cancel)
         progress("Recognizing caption text…")
 
         def report_images(line):
@@ -354,10 +365,11 @@ def extract_captions(path, track, directory, duration, progress):
         if tesseract:
             environment["PATH"] = str(Path(tesseract).parent) + os.pathsep + environment.get("PATH", "")
         run("seconv", [source.name, "subrip", *ocr, "--output-filename:captions.srt",
-                       "--encoding:utf-8", "--overwrite"], cwd=directory, env=environment, on_stdout=report_images)
+                       "--encoding:utf-8", "--overwrite"], cwd=directory, env=environment,
+            on_stdout=report_images, cancel=cancel)
     else:
         extract_caption_track([*arguments, "-c:s", "srt"], directory / "captions.srt", duration,
-                              "Reading timed caption text…", progress)
+                              "Reading timed caption text…", progress, cancel=cancel)
     outfile = directory / "captions.srt"
     if not outfile.is_file():
         raise MediaError("No caption text was produced. Try another subtitle track.")

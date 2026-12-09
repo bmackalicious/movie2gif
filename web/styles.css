@@ -88,6 +88,16 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .list-label { margin: 11px 0 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
 #results { max-height: 510px; overflow: auto; }
 .result-row { display: block; border-bottom: 1px solid #f1edf6; padding: 9px 7px; }
+.index-queue { margin: 10px 0 12px; border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
+.index-queue summary { color: #50367c; cursor: pointer; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.queue-scans, .queue-active, .queue-attention { display: grid; gap: 7px; font-size: 12px; }
+.queue-scans > *, .queue-active > *, .queue-attention > *, #queue-message { margin-top: 8px; }
+.queue-item { display: grid; gap: 5px; border-top: 1px solid var(--line); padding-top: 7px; overflow-wrap: anywhere; }
+.queue-item small { color: var(--muted); }
+.queue-item progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.queue-item select { min-width: 0; width: 100%; font-size: 12px; }
+.queue-item button { justify-self: start; }
+.queue-attention { max-height: 280px; overflow: auto; }
 .notice { padding: 10px; border: 1px solid #eee2c7; border-radius: 8px; color: #664c27; background: #fffcf1; font-size: 12px; line-height: 1.5; }
 .empty-text { color: var(--muted); font-size: 13px; line-height: 1.55; padding: 14px 4px; }
 
@@ -196,6 +206,8 @@ dialog::backdrop { background: #19102f75; backdrop-filter: blur(2px); }
 .browse-name { overflow-wrap: anywhere; }
 .browse-kind { color: var(--muted); font-size: 12px; white-space: nowrap; }
 #browse-status { margin-top: 6px; }
+.folder-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 9px; }
+#import-form .folder-actions label { margin: 0; }
 .manual-path { margin-top: 12px; }
 .manual-path summary { color: var(--accent-dark); font-size: 13px; cursor: pointer; }
 .dialog-actions { display: flex; justify-content: flex-end; margin-top: 16px; }

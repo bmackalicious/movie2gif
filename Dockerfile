@@ -31,7 +31,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=ocr-download /opt/seconv/ /opt/seconv/
 COPY --from=ocr-download /opt/ocr/Latin.nocr /app/.tools/Latin.nocr
-COPY movie2gif.py media.py CHANGELOG.md LICENSE ./
+COPY movie2gif.py media.py indexing.py CHANGELOG.md LICENSE ./
 COPY web/app.js web/index.html web/styles.css ./web/
 
 ENV PYTHONUNBUFFERED=1 \

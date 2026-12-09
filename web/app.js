@@ -12,6 +12,8 @@ const state = {
   pendingFile: null, importing: false, rendering: false, revision: 0,
   renderJob: null, cancelling: false,
   exportDefaults: null, exportSettings: {},
+  indexingVersion: "0", indexingPoll: null, indexingRequest: 0, queueAttention: "",
+  searchQuery: "", similarSearch: false,
 };
 const releaseDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
@@ -150,6 +152,8 @@ function showReleaseHistory(releases) {
 
 async function searchLibrary(similar = false) {
   const query = fields.search.value.trim();
+  state.searchQuery = query;
+  state.similarSearch = similar;
   const token = ++state.searchRequest;
   $("search-results").hidden = !query;
   if (!query) return;
@@ -475,6 +479,7 @@ async function browseFolder(folder) {
   const token = ++state.browseRequest;
   const list = $("browse-files");
   const query = new URLSearchParams({ folder, type: $("browse-type").value });
+  $("index-folder").disabled = true;
   list.setAttribute("aria-busy", "true");
   message("browse-status", "Opening folder…");
   try {
@@ -482,6 +487,7 @@ async function browseFolder(folder) {
     if (token !== state.browseRequest) return;
     const focusList = list.contains(document.activeElement);
     state.browseFolder = listing.folder;
+    $("index-folder").disabled = !listing.folder;
     $("browse-folder").value = listing.folder;
     const parent = $("browse-up");
     parent.disabled = listing.parent === null;
@@ -515,6 +521,131 @@ async function browseFolder(folder) {
   }
 }
 
+async function indexFolder() {
+  const button = $("index-folder");
+  if (!state.browseFolder || button.disabled) return;
+  button.disabled = true;
+  try {
+    await api("/api/indexing/folders", {
+      folder: state.browseFolder, type: $("browse-type").value, recursive: $("index-subfolders").checked,
+    });
+    $("import-dialog").close();
+    $("index-queue").open = true;
+    await refreshQueue();
+  } catch (error) {
+    message("browse-status", error.message, true);
+  } finally {
+    if ($("browse-files").getAttribute("aria-busy") === "false") button.disabled = false;
+  }
+}
+
+function trackOption(track) {
+  const names = { eng: "English", spa: "Spanish", deu: "German", fra: "French", und: "Language unspecified" };
+  const type = track.codec === "hdmv_pgs_subtitle" ? "PGS image" : (track.bitmap ? "Image" : "Text");
+  const flags = track.forced ? " · forced" : "";
+  const title = track.title ? " · " + track.title : "";
+  return new Option(track.ordinal + " · " + (names[track.language] || track.language) + " · " + type + flags + title, track.index);
+}
+
+function queueItem(path, note) {
+  const row = create("div", "queue-item");
+  const name = create("strong", "", path.split(/[\\/]/).filter(Boolean).at(-1) || path);
+  name.title = path;
+  row.append(name, create("small", "", note));
+  return row;
+}
+
+function renderIndexQueue(queue) {
+  const { counts, files, scans } = queue;
+  const details = $("index-queue");
+  details.hidden = !scans.length && !files.length;
+  const waiting = (counts.queued || 0) + (counts.running || 0);
+  const attention = (counts.review || 0) + (counts.error || 0);
+  const scanRunning = scans.some((scan) => ["running", "queued"].includes(scan.state));
+  const summary = [scanRunning ? "Scanning" : "", waiting ? waiting + " pending" : "", attention ? attention + " to review" : ""];
+  $("queue-summary").textContent = ["Indexing queue", ...summary.filter(Boolean)].join(" · ");
+  const visibleScans = scans.filter((scan, index) => index === 0 || scan.state === "error" || ["running", "queued"].includes(scan.state));
+  $("queue-scans").replaceChildren(...visibleScans.map((scan) => queueItem(scan.path, scan.message)));
+  const active = files.find((file) => file.state === "running");
+  $("queue-active").replaceChildren();
+  if (active) {
+    const row = queueItem(active.path, active.message);
+    const progress = create("progress");
+    progress.max = 100;
+    if (Number.isFinite(active.percent)) progress.value = active.percent;
+    progress.setAttribute("aria-label", "Indexing progress");
+    row.append(progress);
+    $("queue-active").append(row);
+  }
+  const complete = [counts.indexed ? counts.indexed + " indexed" : "", counts.skipped ? counts.skipped + " unchanged" : ""].filter(Boolean);
+  if (complete.length) $("queue-active").append(create("small", "", complete.join(" · ")));
+
+  const pendingReview = files.filter((file) => ["review", "error"].includes(file.state));
+  const reviewKey = JSON.stringify(pendingReview);
+  if (state.queueAttention === reviewKey) return;
+  state.queueAttention = reviewKey;
+  const list = $("queue-attention");
+  const choices = new Map([...list.querySelectorAll("select[data-job]")].map((select) => [select.dataset.job, select.value]));
+  list.replaceChildren();
+  for (const file of pendingReview) {
+    const row = queueItem(file.path, file.message);
+    const retry = create("button", "button secondary", file.state === "review" ? "Index track" : "Retry");
+    retry.type = "button";
+    let tracks;
+    if (file.state === "review") {
+      tracks = create("select");
+      tracks.dataset.job = file.id;
+      tracks.setAttribute("aria-label", "Subtitle track for " + file.path);
+      tracks.append(new Option("Choose a subtitle track", ""), ...file.tracks.map(trackOption));
+      tracks.value = choices.get(file.id) || "";
+      retry.disabled = !tracks.value;
+      tracks.addEventListener("change", () => { retry.disabled = !tracks.value; });
+      row.append(tracks);
+    }
+    retry.addEventListener("click", async () => {
+      retry.disabled = true;
+      if (tracks) tracks.disabled = true;
+      try {
+        await api("/api/indexing/files/" + file.id + "/retry", tracks ? { track: Number(tracks.value) } : {});
+        message("queue-message", "");
+        await refreshQueue();
+      } catch (error) {
+        message("queue-message", error.message, true);
+        retry.disabled = false;
+        if (tracks) tracks.disabled = false;
+      }
+    });
+    row.append(retry);
+    list.append(row);
+  }
+}
+
+async function refreshQueue() {
+  clearTimeout(state.indexingPoll);
+  const token = ++state.indexingRequest;
+  let delay = 4200;
+  try {
+    const queue = await api("/api/indexing");
+    if (token !== state.indexingRequest) return;
+    renderIndexQueue(queue);
+    if (queue.counts.queued || queue.counts.running || queue.scans.some((scan) => ["running", "queued"].includes(scan.state))) {
+      delay = 950;
+    }
+    if (queue.library_version !== state.indexingVersion) {
+      const videos = await api("/api/videos");
+      if (token !== state.indexingRequest) return;
+      state.indexingVersion = queue.library_version;
+      state.videos = videos;
+      renderLibrary();
+      if (state.searchQuery && state.searchQuery === fields.search.value.trim()) searchLibrary(state.similarSearch);
+    }
+  } catch (error) {
+    if (token === state.indexingRequest && $("index-queue").open) message("queue-message", error.message, true);
+  } finally {
+    if (token === state.indexingRequest) state.indexingPoll = setTimeout(refreshQueue, delay);
+  }
+}
+
 function resetFile() {
   state.fileRequest++;
   state.pendingFile = null;
@@ -543,13 +674,7 @@ async function checkFile() {
     if (token !== state.fileRequest) return;
     if (!file.tracks.length) throw new Error("No subtitle tracks were found in this video.");
     state.pendingFile = file;
-    const names = { eng: "English", spa: "Spanish", deu: "German", fra: "French", und: "Language unspecified" };
-    fields.track.replaceChildren(...file.tracks.map((track) => {
-      const type = track.codec === "hdmv_pgs_subtitle" ? "PGS image" : (track.bitmap ? "Image" : "Text");
-      const flags = track.forced ? " · forced" : "";
-      const title = track.title ? " · " + track.title : "";
-      return new Option(track.ordinal + " · " + (names[track.language] || track.language) + " · " + type + flags + title, track.index);
-    }));
+    fields.track.replaceChildren(...file.tracks.map(trackOption));
     const preferred = file.tracks.find((track) => track.default && !track.forced)
       || file.tracks.find((track) => !track.forced) || file.tracks[0];
     fields.track.value = preferred.index;
@@ -649,6 +774,7 @@ $("close-dialog").addEventListener("click", () => $("import-dialog").close());
 $("import-dialog").addEventListener("close", () => { state.browseRequest++; });
 $("browse-up").addEventListener("click", () => browseFolder($("browse-up").dataset.path));
 $("browse-go").addEventListener("click", () => browseFolder($("browse-folder").value));
+$("index-folder").addEventListener("click", indexFolder);
 $("browse-type").addEventListener("change", () => browseFolder(state.browseFolder));
 $("browse-folder").addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
@@ -675,4 +801,4 @@ loadLibrary().then(() => {
 }).catch((error) => {
   $("library-message").hidden = false;
   $("library-message").textContent = error.message;
-});
+}).finally(refreshQueue);
