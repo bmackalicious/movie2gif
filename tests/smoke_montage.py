@@ -26,11 +26,13 @@ def main():
         with urlopen(args.base + path, timeout=10) as response:
             return response.read(count)
 
-    def completed(request, error=None):
+    def completed(request, error=None, export=False):
         job = request["job"]
         deadline = monotonic() + 45
         while monotonic() < deadline:
             state = api("/api/jobs/" + job)
+            if export:
+                assert not state["message"].startswith("Verifying"), state
             if state["state"] == "done" and error is None:
                 return state["result"]
             if state["state"] == "error" and error and error in state["message"]:
@@ -61,7 +63,7 @@ def main():
     assert api("/api/history")["entries"] == prior
     rendered = {}
     for format_ in ("gif", "mp4"):
-        exported = completed(api("/api/render", body | {"format": format_}))
+        exported = completed(api("/api/render", body | {"format": format_}), export=True)
         signature = download(exported["url"])
         assert signature.startswith(b"GIF") if format_ == "gif" else signature[4:8] == b"ftyp"
         assert exported["bytes"] <= 300_000, exported
@@ -83,9 +85,20 @@ def main():
     completed(api(route, {"source": 1, "original": original, "path": args.replacement}))
     changed = api(f"/api/history/{export_id}")["sources"][1]
     assert changed["status"] == "ready" and changed["path"] == args.replacement, changed
-    restored = completed(api(f"/api/history/{export_id}/render", {}))
+    restored = completed(api(f"/api/history/{export_id}/render", {}), export=True)
     assert restored["history_id"] == export_id and restored["url"] != rendered["mp4"]["url"], restored
     assert restored["segments"] == rendered["mp4"]["segments"], restored
+    draft = api(f"/api/history/{export_id}/draft")
+    assert draft["settings"]["format"] == "mp4" and draft["settings"]["limit_kb"] == 300, draft
+    saved = draft["cuts"][0][0]["saved"]
+    assert download(f"/api/history/{saved[0]}/frame/{saved[1]}/{saved[2]}/middle", 3) == b"\xff\xd8\xff"
+    altered = [[{"saved": quote["saved"]} for quote in cut] for cut in draft["cuts"]]
+    altered[0][0]["text"] = "Edited alternative"
+    alternative = completed(api("/api/render", body | {"cuts": altered}), export=True)
+    assert alternative["history_id"] != export_id and alternative["seconds"] == restored["seconds"], alternative
+    alternatives = {clip["id"]: clip for clip in api("/api/history")["entries"]}
+    assert alternatives[alternative["history_id"]]["caption"] == "Edited alternative"
+    assert alternatives[export_id]["caption"] == "Edited opening line"
     print("Reference frames, edited multi-source GIF and MP4, History, and verified relink passed.")
 
 

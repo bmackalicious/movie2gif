@@ -141,7 +141,7 @@
             <select id="export-profile"><option value="standard">Standard</option><option value="mms">MMS</option></select>
             <div id="mms-field" hidden>
               <label for="limit">Maximum file size</label>
-              <div class="input-unit"><input id="limit" type="number" min="1" max="100000" step="1" value="300" required><span>KB</span></div>
+              <div class="input-unit"><input id="limit" type="number" min="1" max="100000" step="0.001" value="300" required><span>KB</span></div>
               <p class="field-note" id="mms-note">MMS may lower GIF dimensions, frame rate, or colors to meet the limit.</p>
             </div>
             <details class="gif-settings" id="gif-settings">
@@ -215,6 +215,14 @@
     </div>
     <p id="history-source-status" class="status" role="status"></p>
     <div id="history-sources"></div>
+  </dialog>
+  <dialog id="load-draft-dialog" aria-labelledby="load-draft-title">
+    <div class="dialog-heading"><h2 id="load-draft-title">Replace the current draft?</h2></div>
+    <p>This loads the saved clip into Edit and replaces the quote list you’re working on.</p>
+    <form method="dialog" class="dialog-actions long-clip-actions">
+      <button class="button secondary" value="back" autofocus>Keep editing</button>
+      <button class="button primary" value="load">Load saved clip</button>
+    </form>
   </dialog>
   <dialog id="source-track-dialog" aria-labelledby="source-track-title">
     <div class="dialog-heading">

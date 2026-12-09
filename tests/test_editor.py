@@ -47,3 +47,23 @@ class QuoteEditorTests(unittest.TestCase):
         self.assertEqual(len(group["captions"]), 2)
         with self.assertRaisesRegex(media.MediaError, "one video"):
             self.app.quote_parts([[first, self.cue("other video")]], 0, 0)
+
+    def test_legacy_history_draft_keeps_original_ranges_and_can_mix_with_live_quotes(self):
+        library = self.app.library
+        alpha = library.listing()[0]
+        selected = [library.search(text)[0]["id"] for text in ("first quote", "last quote")]
+        legacy = self.app.timeline_part({"video_id": alpha["id"], "captions": selected, "cut_mode": "selected"}, 125, 250)
+        legacy.pop("duration")
+        self.app.history.save("a" * 32, {
+            "version": 1, "title": "Saved version", "parts": [legacy], "style": {"size": 24},
+            "options": {"format": "mp4", "cap": 168_000, "gif_settings": None, "aspect": "9:16", "remove_bars": True},
+        }, "saved.mp4", 1.7, None)
+
+        draft = self.app.history.draft("a" * 32)
+        self.assertEqual((draft["style"]["size"], draft["settings"]["limit_kb"]), (24, 168))
+        refs = [[{"saved": quote["saved"], "text": "Alternative"} for quote in cut] for cut in draft["cuts"]]
+        parts = self.app.quote_parts(refs + [[self.cue("other video")]], 0, 0)
+        self.assertEqual([part["ranges"][0] for part in parts[:2]], legacy["ranges"])
+        self.assertEqual(parts[-1]["title"], "beta")
+        self.assertEqual(parts[0]["captions"][0]["text"], "Alternative")
+        self.assertEqual(self.app.history.recipe("a" * 32)["parts"][0]["captions"][0]["text"], "First quote")

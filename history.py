@@ -1,5 +1,6 @@
 """Saved export recipes, source verification, and retained media files."""
 
+from bisect import bisect_right
 from hashlib import sha256
 import json
 import os
@@ -43,6 +44,20 @@ def stat_stamp(stat):
 
 def source_versions(recipe):
     return list({part["path"]: part for part in recipe["parts"]}.values())
+
+
+def saved_cuts(recipe):
+    for part_index, part in enumerate(recipe["parts"]):
+        ranges = part["ranges"]
+        starts = [start for start, _ in ranges]
+        selected = [[] for _ in ranges]
+        for cue_index, cue in enumerate(part["captions"]):
+            index = bisect_right(starts, cue["start"]) - 1
+            if index >= 0 and cue["start"] < ranges[index][1]:
+                selected[index].append(cue_index)
+        for index, cues in enumerate(selected):
+            if cues:
+                yield part_index, index, cues
 
 
 class ExportHistory:
@@ -222,6 +237,29 @@ class ExportHistory:
         if recipe["version"] != 1:
             raise media.MediaError("This saved export needs a newer version of Movie to GIF.")
         return recipe
+
+    def draft(self, entry_id):
+        recipe = self.recipe(entry_id)
+        cuts = []
+        for part_index, _, cues in saved_cuts(recipe):
+            part = recipe["parts"][part_index]
+            cuts.append([part["captions"][cue] | {"saved": [entry_id, part_index, cue],
+                                                  "title": part["title"], "path": part["path"]} for cue in cues])
+        options = recipe["options"]
+        return {"title": recipe["title"], "cuts": cuts, "style": recipe["style"], "settings": {
+            "format": options["format"], "limit_kb": options["cap"] / 1000 if options["cap"] is not None else None,
+            "gif_settings": options["gif_settings"], "aspect": options["aspect"], "remove_bars": options["remove_bars"],
+        }}
+
+    def draft_quotes(self, entry_id):
+        recipe = self.recipe(entry_id)
+        result = {}
+        for part_index, range_index, cues in saved_cuts(recipe):
+            part = recipe["parts"][part_index]
+            for index in cues:
+                result[(entry_id, part_index, index)] = (part, part["captions"][index],
+                    (entry_id, part_index, range_index), part["ranges"][range_index], len(cues))
+        return result
 
     def favorite(self, entry_id, favorite):
         with self.lock:

@@ -313,7 +313,7 @@ class Library:
         excluded = [cue for row in neighbors for cue in json.loads(row["fragments"])]
         return dict(video), captions, excluded
 
-    def quote_sources(self, cue_ids, include_neighbors=False):
+    def quote_sources(self, cue_ids, include_neighbors=False, saved_paths=()):
         ids = json.dumps(sorted(set(cue_ids)))
         with self.connection() as db:
             db.execute("BEGIN")
@@ -327,12 +327,12 @@ class Library:
                 raise media.MediaError("Some quotes changed after indexing. Search for those quotes again.")
             neighbors = {}
             if include_neighbors:
-                videos = json.dumps(sorted({row["video_id"] for row in rows}))
+                paths = json.dumps(sorted({row["path"] for row in rows}.union(saved_paths)))
                 for cue in db.execute("""
-                    SELECT id AS cue_id, video_id, start, end FROM source_cues
-                    WHERE video_id IN (SELECT value FROM json_each(?))
-                """, (videos,)):
-                    neighbors.setdefault(cue["video_id"], []).append(dict(cue))
+                    SELECT c.id AS cue_id,c.start,c.end,v.path FROM source_cues c JOIN videos v ON v.id=c.video_id
+                    WHERE v.path IN (SELECT value FROM json_each(?))
+                """, (paths,)):
+                    neighbors.setdefault(cue["path"], []).append(dict(cue))
         return {row["cue_id"]: dict(row) for row in rows}, neighbors
 
 
@@ -472,18 +472,30 @@ class MovieApp:
     def quote_frame(self, cue_id, position):
         rows, _ = self.library.quote_sources([cue_id])
         cue = rows[cue_id]
-        output = self.previews / f"cue-{cue_id}-{position}.jpg"
+        return self.reference_frame(cue, cue, f"cue-{cue_id}", position)
+
+    def saved_frame(self, entry_id, part_index, cue_index, position):
+        recipe = self.history.recipe(entry_id)
+        try:
+            part = recipe["parts"][part_index]
+            cue = part["captions"][cue_index]
+        except IndexError:
+            raise media.MediaError("This saved caption is unavailable.") from None
+        return self.reference_frame(part, cue, f"saved-{entry_id}-{part_index}-{cue_index}", position)
+
+    def reference_frame(self, source, cue, prefix, position):
+        output = self.previews / f"{prefix}-{position}.jpg"
         with self.frame_slots:
-            path = media.source_path(cue["path"])
-            assert_same_file(path, cue)
+            path = media.source_path(source["path"])
+            assert_same_file(path, source)
             if output.is_file():
                 return output
             start, end = cue["start"], cue["end"]
             milliseconds = {"start": start, "middle": (start + end) // 2, "end": max(start, end - 40)}[position]
             with TemporaryDirectory(dir=self.previews) as scratch:
                 frame = Path(scratch) / "frame.jpg"
-                media.still_frame(path, cue["picture"], milliseconds, frame)
-                assert_same_file(path, cue)
+                media.still_frame(path, source["picture"], milliseconds, frame)
+                assert_same_file(path, source)
                 frame.replace(output)
         return output
 
@@ -572,44 +584,87 @@ class MovieApp:
         return self.render_part(video, captions, excluded, before, after, cut_mode)
 
     def quote_parts(self, cuts, before, after):
-        if not isinstance(cuts, list) or not 1 <= len(cuts) <= 250:
-            raise media.MediaError("Choose between 1 and 250 cuts to render.")
-        selected = []
+        if not isinstance(cuts, list) or not 1 <= len(cuts) <= 10000:
+            raise media.MediaError("Choose at least one cut to render.")
+        chosen = []
+        live_ids = set()
+        history_ids = set()
         for cut in cuts:
-            if not isinstance(cut, list) or not cut or any(
-                not isinstance(quote, dict) or type(quote.get("id")) is not int or
-                ("text" in quote and (not isinstance(quote["text"], str) or len(quote["text"]) > 4000))
-                for quote in cut
-            ):
-                raise media.MediaError("Choose valid quotes and enter up to 4,000 characters per caption.")
-            ids = {quote["id"] for quote in cut}
-            if len(ids) != len(cut):
-                raise media.MediaError("A group can include each source caption once.")
-            selected.extend(ids)
-        if len(selected) > 500:
-            raise media.MediaError("Choose at most 500 captions for one clip.")
-        sources, nearby = self.library.quote_sources(selected, bool(before or after))
-        parts = []
-        for cut in cuts:
-            source = sources[cut[0]["id"]]
-            if any(sources[quote["id"]]["video_id"] != source["video_id"] for quote in cut):
-                raise media.MediaError("Group quotes from one video at a time.")
-            captions = []
+            if not isinstance(cut, list) or not cut:
+                raise media.MediaError("Choose at least one caption for each cut.")
+            refs = []
             for quote in cut:
-                cue = sources[quote["id"]]
+                if not isinstance(quote, dict) or (
+                    "text" in quote and (not isinstance(quote["text"], str) or len(quote["text"]) > 4000)
+                ):
+                    raise media.MediaError("Enter up to 4,000 characters per caption.")
+                saved = quote.get("saved")
+                if type(quote.get("id")) is int and saved is None:
+                    key = quote["id"]
+                    live_ids.add(key)
+                elif (isinstance(saved, list) and len(saved) == 3 and isinstance(saved[0], str)
+                      and re.fullmatch(r"[0-9a-f]{32}", saved[0])
+                      and all(type(item) is int and item >= 0 for item in saved[1:])):
+                    key = tuple(saved)
+                    history_ids.add(saved[0])
+                else:
+                    raise media.MediaError("Choose a valid caption for each cut.")
+                refs.append((key, quote.get("text")))
+            if len({key for key, _ in refs}) != len(cut):
+                raise media.MediaError("A group can include each source caption once.")
+            chosen.append(refs)
+        if sum(map(len, chosen)) > (10000 if history_ids else 500) or (not history_ids and len(chosen) > 250):
+            raise media.MediaError("The quote list is too large to render as one clip.")
+        saved_quotes = {}
+        for entry_id in history_ids:
+            saved_quotes.update(self.history.draft_quotes(entry_id))
+        sources, nearby = self.library.quote_sources(live_ids, bool(before or after),
+                                                    {row[0]["path"] for row in saved_quotes.values()})
+        parts = []
+        durations = {}
+        for cut in chosen:
+            captions, metadata, saved_ranges = [], [], []
+            for key, text in cut:
+                if isinstance(key, int):
+                    cue = source = sources[key]
+                else:
+                    if key not in saved_quotes:
+                        raise media.MediaError("This saved caption is unavailable. Load the export from History again.")
+                    source, cue, identity, bounds, count = saved_quotes[key]
+                    saved_ranges.append((identity, bounds, count))
+                metadata.append(source)
+                caption = cue["text"] if text is None else text
                 captions.append({"start": cue["start"], "end": cue["end"],
-                                 "text": quote.get("text", cue["text"]).replace("\r\n", "\n").replace("\r", "\n")})
-            keep = {quote["id"] for quote in cut}
-            excluded = [cue for cue in nearby.get(source["video_id"], []) if cue["cue_id"] not in keep]
-            parts.append(self.render_part(source, captions, excluded, before, after, "continuous"))
+                                 "text": caption.replace("\r\n", "\n").replace("\r", "\n")})
+            source = next((item for item in metadata if "stamp" in item), metadata[0])
+            if any((item["path"], item["size"], item["modified"], item["picture"]) !=
+                   (source["path"], source["size"], source["modified"], source["picture"])
+                   or ("stamp" in item and item["stamp"] != source.get("stamp")) for item in metadata):
+                raise media.MediaError("Group quotes from one video with the same source version.")
+            matching = saved_ranges and len(saved_ranges) == len(cut) == saved_ranges[0][2] and all(
+                item[0] == saved_ranges[0][0] for item in saved_ranges)
+            original_bounds = [saved_ranges[0][1]] if matching else None
+            timing = {(cue["start"], cue["end"]) for cue in captions}
+            keep = {key for key, _ in cut if isinstance(key, int)}
+            excluded = [cue for cue in nearby.get(source["path"], []) if cue["cue_id"] not in keep
+                        and (not saved_ranges or (cue["start"], cue["end"]) not in timing)]
+            if "duration" not in source and (before or after):
+                path = media.source_path(source["path"])
+                if path not in durations:
+                    assert_same_file(path, source)
+                    durations[path] = media.probe(path)["duration"]
+                source = source | {"duration": durations[path]}
+            parts.append(self.render_part(source, captions, excluded, before, after, "continuous", original_bounds))
         return parts
 
     @staticmethod
-    def render_part(source, captions, excluded, before, after, cut_mode):
-        ranges = media.clip_ranges(captions, excluded, before, after, cut_mode, round(source["duration"] * 1000))
+    def render_part(source, captions, excluded, before, after, cut_mode, saved_ranges=None):
+        bounds = [{"start": start, "end": end} for start, end in saved_ranges] if saved_ranges else captions
+        ranges = media.clip_ranges(bounds, excluded, before, after, cut_mode, round(source.get("duration", 0) * 1000))
         if not ranges:
             raise media.MediaError("The selected captions are outside the video.")
-        return {key: source[key] for key in ("path", "title", "size", "modified", "picture")} | {
+        return {key: source[key] for key in ("path", "title", "size", "modified", "picture", "duration", "stamp", "sha256")
+                if key in source} | {
             "captions": captions, "ranges": ranges,
         }
 
@@ -623,7 +678,7 @@ class MovieApp:
                 try:
                     paths[part["path"]] = media.source_path(part["path"])
                 except media.MediaError as error:
-                    if history_id:
+                    if history_id or "stamp" in part:
                         raise media.MediaError(f"{part['title']} is unavailable. Relink the original video from History.") from error
                     raise
             assert_same_file(paths[part["path"]], part)
@@ -794,6 +849,10 @@ class LocalHandler(BaseHTTPRequestHandler):
             self.json_response(self.app.history.listing(before, args.get("favorites") == ["1"]))
         elif match := re.fullmatch(r"/api/history/([0-9a-f]{32})", path):
             self.json_response({"sources": self.app.history.sources(match[1])})
+        elif match := re.fullmatch(r"/api/history/([0-9a-f]{32})/draft", path):
+            self.json_response(self.app.history.draft(match[1]))
+        elif match := re.fullmatch(r"/api/history/([0-9a-f]{32})/frame/(\d+)/(\d+)/(start|middle|end)", path):
+            self.send_file(self.app.saved_frame(match[1], int(match[2]), int(match[3]), match[4]))
         elif path == "/api/search":
             query = args.get("q", [""])[0]
             search = self.app.library.similar_search if args.get("similar") == ["1"] else self.app.library.search
@@ -823,7 +882,8 @@ class LocalHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 150000 or self.headers.get_content_type() != "application/json":
+            maximum = 8_500_000 if self.path == "/api/render" else 150_000
+            if not 0 < size <= maximum or self.headers.get_content_type() != "application/json":
                 raise media.MediaError("The request should specify a video or a caption selection.")
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):

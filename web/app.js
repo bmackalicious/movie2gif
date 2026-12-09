@@ -170,6 +170,10 @@ function openQuoteEditor() {
 }
 
 function frameUrl(quote, position) {
+  if (quote.saved) {
+    const [entry, part, cue] = quote.saved;
+    return `/api/history/${entry}/frame/${part}/${cue}/${position}`;
+  }
   return "/api/cues/" + quote.cue_id + "/frame/" + position;
 }
 
@@ -212,8 +216,10 @@ function addQuote(hit) {
 }
 
 function canJoin(quotes) {
-  return quotes.every(quote => quote.video_id === quotes[0].video_id)
-    && new Set(quotes.map(quote => quote.cue_id)).size === quotes.length;
+  const source = quote => quote.path || state.videos.find(video => video.id === quote.video_id)?.path || quote.video_id;
+  const first = source(quotes[0]);
+  return quotes.every(quote => source(quote) === first)
+    && new Set(quotes.map(quote => quote.saved?.join("/") ?? quote.cue_id)).size === quotes.length;
 }
 
 function removeQuote(quote) {
@@ -632,7 +638,10 @@ async function renderClip(preview) {
   message("render-status", "Preparing clip…");
   try {
     const body = {
-      cuts: state.cuts.map(cut => cut.map(quote => ({ id: quote.cue_id, text: quote.renderedText }))),
+      cuts: state.cuts.map(cut => cut.map(quote => ({
+        ...(quote.saved ? { saved: quote.saved } : { id: quote.cue_id }),
+        ...(quote.renderedText !== quote.text ? { text: quote.renderedText } : {}),
+      }))),
       font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
       padding_before: Number(fields["padding-before"].value),
       padding_after: Number(fields["padding-after"].value), remove_bars: fields["remove-bars"].checked,
@@ -713,7 +722,7 @@ function historyCard(entry) {
     }
   });
   favorite.setAttribute("aria-pressed", String(Boolean(entry.favorite)));
-  actions.append(favorite, cutButton("Render again", () => renderHistory(entry)),
+  actions.append(favorite, cutButton("Load", () => loadHistoryDraft(entry)), cutButton("Render again", () => renderHistory(entry)),
     cutButton("Source videos", () => openHistorySources(entry)));
   body.append(actions);
   card.append(body);
@@ -741,6 +750,50 @@ async function loadHistory(older = false) {
     if (token === state.historyRequest) message("history-status", error.message, true);
   } finally {
     if (token === state.historyRequest) $("history-older").disabled = false;
+  }
+}
+
+async function loadHistoryDraft(entry) {
+  try {
+    const draft = await api(`/api/history/${entry.id}/draft`);
+    if (!draft.cuts.length) throw new Error("This saved clip has no captions to edit.");
+    if (state.cuts.length) {
+      const dialog = $("load-draft-dialog");
+      if (dialog.open) return;
+      dialog.returnValue = "";
+      const replace = await new Promise(resolve => {
+        dialog.addEventListener("close", () => resolve(dialog.returnValue === "load"), { once: true });
+        dialog.showModal();
+      });
+      if (!replace) return;
+    }
+    state.cuts = draft.cuts.map(cut => cut.map(quote => ({ ...quote, renderedText: quote.text })));
+    state.current = null;
+    state.timelineRequest++;
+    $("timeline-editor").hidden = true;
+    $("timeline-editor").open = false;
+    const { style, settings } = draft;
+    if ([...fields.font.options].some(option => option.value === style.font)) fields.font.value = style.font;
+    fields.size.value = style.size;
+    fields.position.value = style.position;
+    fields["padding-before"].value = 0;
+    fields["padding-after"].value = 0;
+    fields.aspect.value = settings.aspect;
+    fields["remove-bars"].checked = settings.remove_bars;
+    document.querySelector(`input[name="format"][value="${settings.format}"]`).checked = true;
+    fields["export-profile"].value = settings.limit_kb === null ? "standard" : "mms";
+    restoreProfile();
+    if (settings.limit_kb !== null) fields.limit.value = settings.limit_kb;
+    if (settings.gif_settings) {
+      for (const [key, input] of Object.entries(gifInputs)) input.value = settings.gif_settings[key];
+    }
+    selectTab("edit");
+    updateCuts();
+    const video = state.videos.find(item => item.path === state.cuts[0][0].path);
+    if (video) openVideo(video.id, null, false);
+    message("render-status", "Loaded " + draft.title + " as a draft.");
+  } catch (error) {
+    message("history-status", error.message, true);
   }
 }
 
