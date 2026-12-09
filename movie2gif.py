@@ -49,6 +49,36 @@ CREATE TRIGGER IF NOT EXISTS captions_delete AFTER DELETE ON captions BEGIN
     INSERT INTO caption_search(caption_search,rowid,text) VALUES ('delete',old.id,old.text);
 END;
 """
+SOURCE_CUE_MIGRATION = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS source_cues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    caption_id INTEGER NOT NULL REFERENCES captions(id) ON DELETE CASCADE,
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL,
+    UNIQUE (caption_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS source_cue_revision ON source_cues (video_id, id);
+CREATE VIRTUAL TABLE IF NOT EXISTS source_cue_search USING fts5(
+    text, content='source_cues', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS source_cues_insert AFTER INSERT ON source_cues BEGIN
+    INSERT INTO source_cue_search(rowid,text) VALUES (new.id,new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS source_cues_delete AFTER DELETE ON source_cues BEGIN
+    INSERT INTO source_cue_search(source_cue_search,rowid,text) VALUES ('delete',old.id,old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS captions_insert_source_cues AFTER INSERT ON captions BEGIN
+    INSERT INTO source_cues(caption_id,video_id,ordinal,start,end,text)
+    SELECT new.id,new.video_id,f.key,f.value->>'start',f.value->>'end',f.value->>'text'
+    FROM json_each(new.fragments) AS f;
+END;
+INSERT OR IGNORE INTO source_cues(caption_id,video_id,ordinal,start,end,text)
+SELECT c.id,c.video_id,f.key,f.value->>'start',f.value->>'end',f.value->>'text'
+FROM captions c, json_each(c.fragments) AS f;
+PRAGMA user_version = 1;
+COMMIT;
+"""
 
 
 def release_history():
@@ -69,6 +99,8 @@ class Library:
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
+            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                db.executescript(SOURCE_CUE_MIGRATION)
 
     @contextmanager
     def connection(self):
@@ -117,15 +149,25 @@ class Library:
         phrase = '"' + " ".join(words) + '"'
         with self.connection() as db:
             rows = db.execute("""
-                SELECT c.id, c.video_id, c.start, c.end, c.text, v.title
-                FROM caption_search
-                JOIN captions c ON c.id=caption_search.rowid JOIN videos v ON v.id=c.video_id
-                WHERE caption_search MATCH ? ORDER BY rank, v.id, c.start LIMIT 200
+                SELECT c.caption_id AS id, c.id AS cue_id, c.video_id, c.start, c.end, c.text, v.title
+                FROM source_cue_search
+                JOIN source_cues c ON c.id=source_cue_search.rowid JOIN videos v ON v.id=c.video_id
+                WHERE source_cue_search MATCH ? ORDER BY rank, v.id, c.start, c.id LIMIT 200
             """, (phrase,)).fetchall()
         return [dict(row) for row in rows]
 
-    def timeline(self, video_id, offset, focus):
+    def timeline(self, video_id, offset, focus, cue_id=None):
         with self.connection() as db:
+            db.execute("BEGIN")
+            revision = db.execute("SELECT max(id) FROM source_cues WHERE video_id=?", (video_id,)).fetchone()[0]
+            match = None
+            if cue_id is not None:
+                match = db.execute("""
+                    SELECT caption_id, start, end, text FROM source_cues WHERE video_id=? AND id=?
+                """, (video_id, cue_id)).fetchone()
+                if match is None:
+                    raise media.MediaError("This caption changed. Search again to see the latest captions.")
+                focus = match["caption_id"]
             if focus is not None:
                 row = db.execute("SELECT start,id FROM captions WHERE video_id=? AND id=?", (video_id, focus)).fetchone()
                 if row:
@@ -138,13 +180,18 @@ class Library:
                 ORDER BY start,id LIMIT 100 OFFSET ?
             """, (video_id, offset)).fetchall()
             count = db.execute("SELECT COUNT(*) FROM captions WHERE video_id=?", (video_id,)).fetchone()[0]
-        return {"offset": offset, "count": count, "captions": [dict(row) for row in rows]}
+        return {"offset": offset, "count": count, "captions": [dict(row) for row in rows],
+                "revision": revision, "focus": focus, "match": dict(match) if match else None}
 
-    def selection(self, video_id, ids, include_neighbors=False):
+    def selection(self, video_id, ids, include_neighbors=False, revision=None):
         selected_ids = json.dumps(ids)
         with self.connection() as db:
             db.execute("BEGIN")
             video = db.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
+            if revision is not None and revision != db.execute(
+                "SELECT max(id) FROM source_cues WHERE video_id=?", (video_id,)
+            ).fetchone()[0]:
+                raise media.MediaError("This video was re-indexed. Reopen it and select the captions again.")
             rows = db.execute("""
                 SELECT c.fragments FROM captions c JOIN json_each(?) a ON c.id=a.value
                 WHERE c.video_id=? ORDER BY c.start, c.id
@@ -304,7 +351,7 @@ class MovieApp:
         remove_bars = body.get("remove_bars") is True
         selected_ids = sorted(set(ids))
         video, captions, excluded = self.library.selection(
-            video_id, selected_ids, include_neighbors=bool(before_ms or after_ms),
+            video_id, selected_ids, include_neighbors=bool(before_ms or after_ms), revision=body.get("revision"),
         )
         ranges = media.clip_ranges(captions, excluded, before_ms, after_ms, cut_mode, round(video["duration"] * 1000))
         preview = body.get("preview") is True
@@ -349,7 +396,7 @@ class MovieApp:
         def discard(result):
             (folder / result["filename"]).unlink(missing_ok=True)
 
-        key = ("render", video_id, tuple(selected_ids), tuple(ranges), font, size, position,
+        key = ("render", video_id, body.get("revision"), tuple(selected_ids), tuple(ranges), font, size, position,
                aspect, remove_bars, extension, limit, tuple(gif.items()) if gif else (), preview)
         return {"job": self.jobs.start(key, render, discard=discard)}
 
@@ -454,7 +501,8 @@ class LocalHandler(BaseHTTPRequestHandler):
         elif match := re.fullmatch(r"/api/videos/(\d+)/captions", path):
             offset = max(0, int(args.get("offset", [0])[0]))
             focus = int(args["focus"][0]) if "focus" in args else None
-            self.json_response(self.app.library.timeline(int(match[1]), offset, focus))
+            cue = int(args["cue"][0]) if "cue" in args else None
+            self.json_response(self.app.library.timeline(int(match[1]), offset, focus, cue))
         elif match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})", path):
             job = self.app.jobs.read(match[1])
             self.json_response(job or {"error": "This job has expired."}, HTTPStatus.OK if job else HTTPStatus.NOT_FOUND)

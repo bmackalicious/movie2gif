@@ -7,7 +7,7 @@ const gifInputs = Object.fromEntries(["edge", "fps", "colors", "dither", "loop"]
 const exportStorageKey = "movie2gif.export-profiles";
 const state = {
   videos: [], sample: null, current: null, selected: new Map(), captions: [],
-  offset: 0, count: 0, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
+  offset: 0, count: 0, captionRevision: null, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
   browseRequest: 0, browseFolder: "",
   pendingFile: null, importing: false, rendering: false, revision: 0,
   renderJob: null, cancelling: false,
@@ -164,8 +164,8 @@ async function searchLibrary() {
     for (const hit of results) {
       const row = create("button", "result-row");
       row.type = "button";
-      row.append(create("strong", "", hit.text), create("small", "", hit.title + " · " + time(hit.start)));
-      row.addEventListener("click", () => openVideo(hit.video_id, hit.id));
+      row.append(create("strong", "", hit.text), create("small", "", hit.title + " · " + time(hit.start, true)));
+      row.addEventListener("click", () => openVideo(hit.video_id, hit.cue_id));
       $("results").append(row);
     }
   } catch (error) {
@@ -173,7 +173,7 @@ async function searchLibrary() {
   }
 }
 
-async function openVideo(id, focus = null, refresh = false) {
+async function openVideo(id, cue = null, refresh = false) {
   const video = state.videos.find((item) => item.id === id);
   if (!video) return;
   const same = state.current?.id === id;
@@ -181,6 +181,7 @@ async function openVideo(id, focus = null, refresh = false) {
     state.current = video;
     state.selected.clear();
     state.captions = [];
+    state.captionRevision = null;
     $("caption-list").replaceChildren();
     $("pagination").hidden = true;
     $("movie-title").textContent = video.title;
@@ -189,27 +190,32 @@ async function openVideo(id, focus = null, refresh = false) {
     changeSelection();
   }
   renderLibrary();
-  await loadTimeline(same && !refresh && focus === null ? state.offset : 0, focus);
+  await loadTimeline(same && !refresh && cue === null ? state.offset : 0, cue);
 }
 
-async function loadTimeline(offset, focus = null) {
+async function loadTimeline(offset, cue = null) {
   if (!state.current) return;
   const token = ++state.timelineRequest;
   const query = new URLSearchParams({ offset });
-  if (focus !== null) query.set("focus", focus);
+  if (cue !== null) query.set("cue", cue);
   try {
     const data = await api("/api/videos/" + state.current.id + "/captions?" + query);
     if (token !== state.timelineRequest) return;
+    if (state.captionRevision !== null && state.captionRevision !== data.revision) {
+      state.selected.clear();
+      changeSelection();
+    }
+    state.captionRevision = data.revision;
     state.offset = data.offset;
     state.count = data.count;
     state.captions = data.captions;
-    renderTimeline(focus);
+    renderTimeline(data.focus, data.match);
   } catch (error) {
     if (token === state.timelineRequest) $("caption-list").replaceChildren(create("p", "empty-text", error.message));
   }
 }
 
-function renderTimeline(focus) {
+function renderTimeline(focus, match) {
   const list = $("caption-list");
   list.replaceChildren();
   for (const caption of state.captions) {
@@ -221,7 +227,11 @@ function renderTimeline(focus) {
     row.classList.toggle("focused", focus === caption.id);
     const stamp = create("time", "", time(caption.start));
     stamp.title = time(caption.start, true) + " to " + time(caption.end, true);
-    row.append(check, stamp, create("span", "cue-text", caption.text));
+    const text = create("span", "cue-text", caption.text);
+    if (focus === caption.id && match) {
+      text.append(create("small", "cue-match", "Match at " + time(match.start, true) + " · " + match.text));
+    }
+    row.append(check, stamp, text);
     check.addEventListener("change", () => {
       if (check.checked) state.selected.set(caption.id, caption);
       else state.selected.delete(caption.id);
@@ -388,7 +398,7 @@ async function renderClip(preview) {
   message("render-status", "Preparing clip…");
   try {
     const body = {
-      video_id: state.current.id, captions: [...state.selected.keys()],
+      video_id: state.current.id, captions: [...state.selected.keys()], revision: state.captionRevision,
       font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
       cut_mode: fields["selected-mode"].checked ? "selected" : "continuous",
       padding_before: Number(fields["padding-before"].value),
