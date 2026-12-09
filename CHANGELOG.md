@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.0.12] - 2026-12-09T11:01:48-05:00
+
+- Use Search and Edit tabs to build clips from several videos, group cuts, edit caption text, and view reference frames.
+- Save GIF and MP4 exports in History with favorites, repeatable render settings, and verified relinking for moved source videos.
+
 ## [0.0.11] - 2026-12-09T10:27:16-05:00
 
 - Index folders in a background queue that resumes after restart and skips unchanged videos.

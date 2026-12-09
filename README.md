@@ -1,6 +1,6 @@
 # Movie to GIF
 
-Movie to GIF is a local browser app that uses a video's closed captions to find and time clips. It indexes embedded text captions and uses local text recognition for image-based captions such as Blu-ray PGS. Search the captions for a line, select the moments you want, and save the matching footage as a GIF or MP4.
+Movie to GIF is a local browser app that uses closed captions to find and time clips. It indexes embedded text captions and uses local text recognition for image-based captions such as Blu-ray PGS. Find your quotes, combine footage from one or more videos, and save it as a GIF or MP4.
 
 ![Movie to GIF showing caption search and clip preview with original synthetic demo footage](docs/movie2gif-demo.jpg)
 
@@ -60,16 +60,24 @@ The **Indexing queue** shows progress in the library. It processes one video at 
 
 ## Find and export a clip
 
-1. Choose **Add video**, open a folder, and select a video. Use **File type** to narrow the list. On Windows, you can browse the available drives or enter a network folder in **Folder**. Docker starts at /media. To paste a full file path, open **Enter a video path** and choose **Check file**.
-2. Select a subtitle track and choose **Index captions**. The progress bar shows which step is running. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
-3. Search across the library. Exact search matches consecutive words within one original caption and ignores capitalization and punctuation. If there are no exact results, choose **Try similar matches** to look for likely spelling or recognition errors. Open a result to see the caption and its source time. **Continuous footage** keeps the video between the first and last selections. **Selected moments only** joins just the footage during selected captions. Both modes draw only the selected captions.
-4. Set **Before** and **After** padding separately in seconds. The app stops padding at unselected captions and joins any padded segments that meet. Under **Video framing**, remove detected black bars or center crop to an aspect ratio. Set the caption style, then preview and export. Clips longer than 20 seconds require confirmation. Choose **Cancel render** to stop a preview or export. MP4 preserves source audio when available. GIF exports are silent.
+1. To index a single video, choose **Add video**, browse to the file, choose a subtitle track, and select **Index captions**. Use **File type** to narrow the list or **Enter a video path** to paste a path. The app reads text captions directly and recognizes supported image captions locally.
+2. In **Search**, look for a phrase across the library. Exact search matches consecutive words within one original caption and ignores capitalization and punctuation. Choose **Try similar matches** when no exact match appears. Add the quotes you want to the list.
+3. Move cuts up and down to set the order. Use **Group with previous** on adjacent cuts from the same video to keep the footage between their quotes. Only the chosen captions appear in the clip. Use **Split group** to return to individual cuts.
+4. In **Edit**, change the on-screen caption text and use the reference frames to check the footage. Set **Before** and **After** padding, framing, and caption style, then preview and export. When source shapes differ, **Keep framing** uses the first cut's aspect ratio and adds bars around other cuts as needed. Clips longer than 20 seconds require confirmation and can be cancelled while rendering. MP4 keeps source audio where present. GIFs are silent.
 5. Choose **Standard** or **MMS** under **Export profile**. MMS works with both formats and starts with a 300 KB file size limit. Adjust the limit as needed. The app checks the final file against the cap.
 6. Open **GIF settings** to adjust the longest edge, frames per second, maximum colors, dithering, and looping. MMS uses your settings as upper limits and may reduce dimensions, frame rate, or colors to meet the cap. The browser remembers your settings separately for each profile. Choose **Reset profile** to restore its defaults.
+
+Open a video or click a search result to work in the single-video timeline. **Continuous** keeps the footage between the first and last selected captions. **Selected only** joins only the selected moments.
 
 Source videos are read in place. The searchable library and preview files are kept in .movie2gif. Finished clips are saved to exports and can also be downloaded from the app.
 
 Recognition can misread characters or punctuation. Try a distinctive word if a phrase comes back empty. For image tracks outside the included Latin OCR database, install Tesseract with the relevant language data and make it available on PATH.
+
+## Find an older export
+
+**History** starts with exports made in this version and keeps the latest 10 GIFs and 10 MP4s plus every favorite. An older entry keeps its preview and render settings even after its file is removed. Use **Render again** to restore the file with the same cuts, captions, and settings.
+
+If a source moved, open the entry's **Source videos** and use **Relink video** to select its new location. The app verifies the file's contents against the original. The first export using a source reads the full file once to record its signature. Later exports reuse that signature while the source is unchanged.
 
 ## Releases and licensing
 
