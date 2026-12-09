@@ -31,7 +31,7 @@ def main():
             try:
                 if result := check():
                     return result
-            except URLError:
+            except (URLError, ConnectionError):
                 pass
             sleep(0.2)
         raise AssertionError("The indexing queue did not reach the expected state.")
