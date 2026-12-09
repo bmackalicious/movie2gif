@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.0.13] - 2026-12-09T15:07:06-05:00
+
+- Manage source files and change indexed subtitle tracks from the Sources tab.
+- Use one editor for search results, source caption selections, and the quote list.
+- Load past exports as editable drafts and calculate History checksums in the background.
+
 ## [0.0.12] - 2026-12-09T11:01:48-05:00
 
 - Use Search and Edit tabs to build clips from several videos, group cuts, edit caption text, and view reference frames.
