@@ -10,8 +10,10 @@ on:
       - .dockerignore
       - Dockerfile
       - compose.yaml
+      - indexing.py
       - media.py
       - movie2gif.py
+      - tests/**
       - web/**
 
 permissions:
@@ -34,6 +36,8 @@ jobs:
           git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           printf 'MOVIE2GIF_MEDIA_DIR=%s\n' "$RUNNER_TEMP/movie2gif-media" >> "$GITHUB_ENV"
+      - name: Check library migration and interrupted indexing
+        run: python3 -m unittest discover -s tests -v
       - name: Build and run the container with synthetic captions
         run: |
           mkdir -p "$MOVIE2GIF_MEDIA_DIR"
@@ -147,6 +151,20 @@ jobs:
           print("Text captions, capped GIF and MP4, and image-caption OCR passed.")
           PY
           docker compose logs --no-color movie2gif | grep -F 'Movie to GIF is available at http://127.0.0.2:8765'
+      - name: Check background indexing and search across a container restart
+        run: |
+          mkdir -p "$MOVIE2GIF_MEDIA_DIR/batch/nested"
+          printf '1\n00:00:00,400 --> 00:00:01,300\nWe must take cover\n\n2\n00:00:01,500 --> 00:00:02,100\nme too friend.\n' > "$MOVIE2GIF_MEDIA_DIR/batch.srt"
+          image="$(docker compose config --images | sort -u)"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$MOVIE2GIF_MEDIA_DIR,target=/fixtures" -w /fixtures \
+            --entrypoint ffmpeg "$image" -v error -f lavfi -i 'testsrc2=size=640x360:duration=2.5' \
+            -i batch.srt -map 0:v -map 1:s -c:v libx264 -c:s srt batch/nested/queued.mkv
+          cp "$MOVIE2GIF_MEDIA_DIR/Caption demos/smoke.mkv" "$MOVIE2GIF_MEDIA_DIR/batch/needs-review.mkv"
+          touch "$MOVIE2GIF_MEDIA_DIR/batch/unreadable.mkv"
+          python3 tests/smoke_indexing.py http://127.0.0.2:8765 /media/batch index
+          docker compose restart movie2gif
+          python3 tests/smoke_indexing.py http://127.0.0.2:8765 /media/batch resume
       - name: Collect logs and stop the test container
         if: always()
         run: |

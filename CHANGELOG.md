@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.0.11] - 2026-12-09T10:27:16-05:00
+
+- Index folders in a background queue that resumes after restart and skips unchanged videos.
+- Search individual captions at their original timestamps, with optional similar matches.
+
 ## [0.0.10] - 2026-12-08T16:46:30-05:00
 
 - Show progress while reading and recognizing captions during video import.

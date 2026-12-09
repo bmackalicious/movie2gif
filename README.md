@@ -29,7 +29,7 @@ Set these in the Portainer stack's environment variables or in a `.env` file nex
 
 If you set `MOVIE2GIF_HOST_IP` to `192.168.1.50`, open `http://192.168.1.50:8765`. The startup log shows the configured URL. The app has no sign-in, so publish it on a trusted network.
 
-The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compose runs the app as a non-root user with a read-only root filesystem and mounts videos read-only. On startup, a separate permissions step updates ownership of the existing movie2gif-data volume for the selected IDs. The volume stores the caption library, previews, and exports. Rebuild with the same build command to pick up updates to the base image and Debian packages.
+The image uses the official Python 3.15 slim image on Debian 13 (Trixie). Compose runs the app as a non-root user with a read-only root filesystem and mounts videos read-only. On startup, a separate permissions step updates ownership of the existing movie2gif-data volume for the selected IDs. The volume stores the caption library, indexing queue, previews, and exports. Rebuild with the same build command to pick up updates to the base image and Debian packages.
 
 For a Portainer stack that uses `movie2gif:local`, run this on the Docker host to build the latest published GitHub release. The command uses `curl` and `python3` to look up its tag.
 
@@ -52,11 +52,17 @@ Use Python 3.11 or later on 64-bit Windows. In PowerShell, run these commands fr
 
 The app listens on http://127.0.0.1:8765 by default. Use --port to choose another local port. Setup downloads FFmpeg, Subtitle Edit's SeConv, and the Latin OCR database into .tools.
 
+## Index a folder
+
+Choose **Add video**, open the folder you want, and select **Index this folder**. The current file-type filter applies to the batch. Subfolders are included by default.
+
+The **Indexing queue** shows progress in the library. It processes one video at a time and resumes after an app restart. Re-add a folder to pick up new or changed videos. Unchanged videos keep their existing captions. If a track needs review, pick it from the queue. Use **Retry** for a video that could not be read. A running preview or export holds the next indexing job until it finishes.
+
 ## Find and export a clip
 
 1. Choose **Add video**, open a folder, and select a video. Use **File type** to narrow the list. On Windows, you can browse the available drives or enter a network folder in **Folder**. Docker starts at /media. To paste a full file path, open **Enter a video path** and choose **Check file**.
 2. Select a subtitle track and choose **Index captions**. The progress bar shows which step is running. Embedded text is read directly. For English PGS and other supported Latin-script image tracks, text recognition runs locally.
-3. Search for a phrase across the library. Open a match and select the captions you want. **Continuous footage** keeps the video between the first and last selections. **Selected moments only** joins just the footage during selected captions. Both modes draw only the selected captions.
+3. Search across the library. Exact search matches consecutive words within one original caption and ignores capitalization and punctuation. If there are no exact results, choose **Try similar matches** to look for likely spelling or recognition errors. Open a result to see the caption and its source time. **Continuous footage** keeps the video between the first and last selections. **Selected moments only** joins just the footage during selected captions. Both modes draw only the selected captions.
 4. Set **Before** and **After** padding separately in seconds. The app stops padding at unselected captions and joins any padded segments that meet. Under **Video framing**, remove detected black bars or center crop to an aspect ratio. Set the caption style, then preview and export. Clips longer than 20 seconds require confirmation. Choose **Cancel render** to stop a preview or export. MP4 preserves source audio when available. GIF exports are silent.
 5. Choose **Standard** or **MMS** under **Export profile**. MMS works with both formats and starts with a 300 KB file size limit. Adjust the limit as needed. The app checks the final file against the cap.
 6. Open **GIF settings** to adjust the longest edge, frames per second, maximum colors, dithering, and looping. MMS uses your settings as upper limits and may reduce dimensions, frame rate, or colors to meet the cap. The browser remembers your settings separately for each profile. Choose **Reset profile** to restore its defaults.
