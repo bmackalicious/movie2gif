@@ -525,31 +525,40 @@ def scale_filter(edge):
     return f"scale='{width}':'{height}':flags=lanczos,setsar=1"
 
 
-def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress, *, cancel=None):
+def prepare_segment(path, picture, start, end, filters, audio, has_audio, fps, directory, filename, *, cancel=None):
+    duration = max(1, round((end - start) * fps / 1000)) / fps
+    inputs = window_input(path, start, end)
+    if audio and not has_audio:
+        inputs += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    arguments = [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *inputs, "-map", f"0:{picture}",
+        "-vf", ",".join([*filters, f"fps={fps}", "tpad=stop_mode=clone:stop_duration=0.05"]),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "17",
+        "-threads", "4", "-filter_threads", "2", "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
+    ]
+    if audio:
+        arguments += ["-map", "0:a:0" if has_audio else "1:a:0", "-af", "apad", "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000"]
+    else:
+        arguments.append("-an")
+    run("ffmpeg", [*arguments, filename], cwd=directory, cancel=cancel)
+    return duration * 1000
+
+
+def concat_input(directory, lengths):
     playlist = ["ffconcat version 1.0"]
+    for index, length in enumerate(lengths, 1):
+        playlist.extend((f"file segment-{index}.mkv", f"duration {length / 1000:.6f}"))
+    (directory / "montage.ffconcat").write_text("\n".join(playlist) + "\n", encoding="ascii")
+    return ["-f", "concat", "-safe", "1", "-i", "montage.ffconcat"]
+
+
+def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress, *, cancel=None):
     lengths = []
     for index, (start, end) in enumerate(ranges, 1):
         progress(f"Preparing caption segment {index} of {len(ranges)}…")
-        frames = max(1, round((end - start) * fps / 1000))
-        duration = frames / fps
-        filename = f"segment-{index}.mkv"
-        filters = [*crop, scale_filter(edge), f"fps={fps}", "tpad=stop_mode=clone:stop_duration=0.05"]
-        arguments = [
-            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            *window_input(path, start, end), "-map", f"0:{picture}",
-            "-vf", ",".join(filters), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-preset", "ultrafast", "-crf", "17", "-threads", "4", "-filter_threads", "2",
-            "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
-        ]
-        if audio:
-            arguments += ["-map", "0:a:0", "-af", "apad", "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000"]
-        else:
-            arguments.append("-an")
-        run("ffmpeg", [*arguments, filename], cwd=directory, cancel=cancel)
-        playlist.extend((f"file {filename}", f"duration {duration:.6f}"))
-        lengths.append(duration * 1000)
-    (directory / "montage.ffconcat").write_text("\n".join(playlist) + "\n", encoding="ascii")
-    return ["-f", "concat", "-safe", "1", "-i", "montage.ffconcat"], lengths
+        lengths.append(prepare_segment(path, picture, start, end, [*crop, scale_filter(edge)], audio, audio, fps,
+                                       directory, f"segment-{index}.mkv", cancel=cancel))
+    return concat_input(directory, lengths), lengths
 
 
 def rebase_captions(captions, ranges, lengths):
@@ -583,6 +592,82 @@ def render_clip(path, picture, captions, style, options, output, progress, *, ca
         raise MediaError("The selected captions are outside the video.")
     geometry = render_source(path, picture, cancel=cancel)
     crop, display_ratio, found_bars = frame_crop(path, picture, ranges, geometry, options, progress, cancel=cancel)
+    settings = options.get("gif_settings")
+    with TemporaryDirectory(prefix="clip-", dir=output.parent) as temporary:
+        directory = Path(temporary)
+        if len(ranges) > 1:
+            montage_edge = settings["edge"] if settings else 960
+            montage_fps = max(MONTAGE_FPS, settings["fps"]) if settings else MONTAGE_FPS
+            source, lengths = montage_input(
+                path, picture, ranges, crop, geometry[3] and options["format"] != "gif",
+                montage_edge, montage_fps, directory, progress, cancel=cancel,
+            )
+            picture = 0
+            crop = []
+        else:
+            start, end = ranges[0]
+            source = window_input(path, start, end)
+            lengths = [end - start]
+        events = rebase_captions(captions, ranges, lengths)
+        return encode_clip(source, picture, crop, display_ratio, events, lengths, found_bars, style, options,
+                           directory, output, progress, cancel=cancel)
+
+
+def render_sequence(parts, style, options, output, progress, *, cancel=None):
+    if len(parts) == 1:
+        part = parts[0]
+        return render_clip(part["path"], part["picture"], part["captions"], style,
+                           options | {"ranges": part["ranges"]}, output, progress, cancel=cancel)
+    geometries = {}
+    source_ranges = {}
+    for part in parts:
+        key = part["path"], part["picture"]
+        source_ranges.setdefault(key, []).extend(part["ranges"])
+    framing = {}
+    for key, ranges in source_ranges.items():
+        path, picture = key
+        geometry = render_source(path, picture, cancel=cancel)
+        geometries[key] = geometry
+        framing[key] = frame_crop(path, picture, merge_ranges(ranges), geometry, options, progress, cancel=cancel)
+    settings = options.get("gif_settings")
+    edge = settings["edge"] if settings else 960
+    fps = max(MONTAGE_FPS, settings["fps"]) if settings else MONTAGE_FPS
+    first = parts[0]["path"], parts[0]["picture"]
+    ratio = framing[first][1]
+    width, height, sar, _ = geometries[first]
+    edge = min(edge, max(width * sar, height))
+    canvas_w = max(2, int(edge * min(ratio, 1) / 2) * 2)
+    canvas_h = max(2, int(edge * min(1 / ratio, 1) / 2) * 2)
+    fit = [scale_filter(max(canvas_w, canvas_h)),
+           f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos",
+           f"pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2", "setsar=1"]
+    audio = options["format"] != "gif" and any(geometry[3] for geometry in geometries.values())
+    found_bars = any(frame[2] for frame in framing.values())
+    with TemporaryDirectory(prefix="clip-", dir=output.parent) as temporary:
+        directory = Path(temporary)
+        totals, events = [], []
+        elapsed = 0
+        total_parts = sum(len(part["ranges"]) for part in parts)
+        for part in parts:
+            path, picture = key = part["path"], part["picture"]
+            crop = framing[key][0]
+            lengths = []
+            for start, end in part["ranges"]:
+                index = len(totals) + len(lengths) + 1
+                progress(f"Preparing caption segment {index} of {total_parts}…")
+                lengths.append(prepare_segment(path, picture, start, end, [*crop, *fit], audio, geometries[key][3], fps,
+                                               directory, f"segment-{index}.mkv", cancel=cancel))
+            events.extend(cue | {"start": elapsed + cue["start"], "end": elapsed + cue["end"]}
+                          for cue in rebase_captions(part["captions"], part["ranges"], lengths))
+            totals.extend(lengths)
+            elapsed += sum(lengths)
+        source = concat_input(directory, totals)
+        return encode_clip(source, 0, [], canvas_w / canvas_h, events, totals, found_bars,
+                           style, options, directory, output, progress, cancel=cancel)
+
+
+def encode_clip(source, picture, crop, display_ratio, events, lengths, found_bars, style, options,
+                directory, output, progress, *, cancel=None):
     extension = options["format"]
     cap = options["cap"]
     settings = None
@@ -597,60 +682,44 @@ def render_clip(path, picture, captions, style, options, output, progress, *, ca
         ]
     else:
         attempts = [(960, 30)]
-    with TemporaryDirectory(prefix="clip-", dir=output.parent) as temporary:
-        directory = Path(temporary)
-        if len(ranges) > 1:
-            montage_edge = settings["edge"] if settings else 960
-            montage_fps = max(MONTAGE_FPS, settings["fps"]) if settings else MONTAGE_FPS
-            source, lengths = montage_input(
-                path, picture, ranges, crop, geometry[3] and extension != "gif",
-                montage_edge, montage_fps, directory, progress, cancel=cancel,
-            )
-            picture = 0
-            crop = []
+    duration = sum(lengths) / 1000
+    (directory / "caption.ass").write_text(make_ass(events, **style, display_ratio=display_ratio), encoding="utf-8")
+    candidate = directory / f"clip.{extension}"
+    for index, (edge, fps, *palette) in enumerate(attempts):
+        progress(f"Rendering {extension.upper()}…" if index == 0 else "Trying a smaller export…")
+        video_filter = ",".join([f"fps={fps}", *crop, scale_filter(edge), "ass=caption.ass"])
+        arguments = [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-filter_threads", "2", "-filter_complex_threads", "2",
+            *source, "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
+        ]
+        if settings:
+            colors = palette[0]
+            dither = settings["dither"]
+            arguments += ["-filter_complex", (
+                f"[0:{picture}]{video_filter},split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
+                f"[b][p]paletteuse=dither={dither}:bayer_scale=4[out]"
+            ), "-map", "[out]", "-an", "-loop", str(settings["loop"])]
         else:
-            start, end = ranges[0]
-            source = window_input(path, start, end)
-            lengths = [end - start]
-        duration = sum(lengths) / 1000
-        events = rebase_captions(captions, ranges, lengths)
-        (directory / "caption.ass").write_text(make_ass(events, **style, display_ratio=display_ratio), encoding="utf-8")
-        candidate = directory / f"clip.{extension}"
-        for index, (edge, fps, *palette) in enumerate(attempts):
-            progress(f"Rendering {extension.upper()}…" if index == 0 else "Trying a smaller export…")
-            video_filter = ",".join([f"fps={fps}", *crop, scale_filter(edge), "ass=caption.ass"])
-            arguments = [
-                "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-filter_threads", "2", "-filter_complex_threads", "2",
-                *source, "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
-            ]
-            if settings:
-                colors = palette[0]
-                dither = settings["dither"]
-                arguments += ["-filter_complex", (
-                    f"[0:{picture}]{video_filter},split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
-                    f"[b][p]paletteuse=dither={dither}:bayer_scale=4[out]"
-                ), "-map", "[out]", "-an", "-loop", str(settings["loop"])]
+            arguments += ["-map", f"0:{picture}", "-map", "0:a:0?", "-vf", video_filter,
+                          "-c:v", "libx264", "-threads", "4", "-preset", "fast", "-pix_fmt", "yuv420p",
+                          "-c:a", "aac", "-ac", "2", "-movflags", "+faststart"]
+            if cap:
+                audio_rate = (64, 56, 48, 40, 32, 24)[index]
+                total_rate = max(1, int((cap * 0.88 - 2500) * 8 / duration / 1000))
+                video_rate = max(10, min(900, int(total_rate * (1 - index * 0.06)) - audio_rate))
+                arguments += ["-b:v", f"{video_rate}k", "-maxrate", f"{video_rate}k",
+                              "-bufsize", f"{video_rate * 2}k", "-b:a", f"{audio_rate}k"]
             else:
-                arguments += ["-map", f"0:{picture}", "-map", "0:a:0?", "-vf", video_filter,
-                              "-c:v", "libx264", "-threads", "4", "-preset", "fast", "-pix_fmt", "yuv420p",
-                              "-c:a", "aac", "-ac", "2", "-movflags", "+faststart"]
-                if cap:
-                    audio_rate = (64, 56, 48, 40, 32, 24)[index]
-                    total_rate = max(1, int((cap * 0.88 - 2500) * 8 / duration / 1000))
-                    video_rate = max(10, min(900, int(total_rate * (1 - index * 0.06)) - audio_rate))
-                    arguments += ["-b:v", f"{video_rate}k", "-maxrate", f"{video_rate}k",
-                                  "-bufsize", f"{video_rate * 2}k", "-b:a", f"{audio_rate}k"]
-                else:
-                    arguments += ["-crf", "24" if options["preview"] else "20", "-b:a", "128k"]
-            run("ffmpeg", [*arguments, candidate], cwd=directory, cancel=cancel)
-            size = candidate.stat().st_size
-            if size and (not cap or size <= cap):
-                result = {"bytes": size, "seconds": duration, "segments": len(ranges), "bars_removed": found_bars}
-                if settings:
-                    width, height, _, _ = render_source(candidate, 0, cancel=cancel)
-                    result["gif"] = {"width": width, "height": height, "fps": fps, "colors": colors}
-                check_cancelled(cancel)
-                candidate.replace(output)
-                return result
+                arguments += ["-crf", "24" if options["preview"] else "20", "-b:a", "128k"]
+        run("ffmpeg", [*arguments, candidate], cwd=directory, cancel=cancel)
+        size = candidate.stat().st_size
+        if size and (not cap or size <= cap):
+            result = {"bytes": size, "seconds": duration, "segments": len(lengths), "bars_removed": found_bars}
+            if settings:
+                width, height, _, _ = render_source(candidate, 0, cancel=cancel)
+                result["gif"] = {"width": width, "height": height, "fps": fps, "colors": colors}
+            check_cancelled(cancel)
+            candidate.replace(output)
+            return result
     raise MediaError("The selected clip could not fit the MMS size limit. Select a shorter span or raise the limit.")

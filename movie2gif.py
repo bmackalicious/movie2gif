@@ -291,6 +291,28 @@ class Library:
         excluded = [cue for row in neighbors for cue in json.loads(row["fragments"])]
         return dict(video), captions, excluded
 
+    def quote_sources(self, cue_ids, include_neighbors=False):
+        ids = json.dumps(sorted(set(cue_ids)))
+        with self.connection() as db:
+            db.execute("BEGIN")
+            rows = db.execute("""
+                SELECT c.id AS cue_id, c.video_id, c.start, c.end, c.text,
+                       v.path, v.title, v.size, v.modified, v.duration, v.picture
+                FROM source_cues c JOIN videos v ON v.id=c.video_id
+                WHERE c.id IN (SELECT value FROM json_each(?))
+            """, (ids,)).fetchall()
+            if len(rows) != len(set(cue_ids)):
+                raise media.MediaError("Some quotes changed after indexing. Search for those quotes again.")
+            neighbors = {}
+            if include_neighbors:
+                videos = json.dumps(sorted({row["video_id"] for row in rows}))
+                for cue in db.execute("""
+                    SELECT id AS cue_id, video_id, start, end FROM source_cues
+                    WHERE video_id IN (SELECT value FROM json_each(?))
+                """, (videos,)):
+                    neighbors.setdefault(cue["video_id"], []).append(dict(cue))
+        return {row["cue_id"]: dict(row) for row in rows}, neighbors
+
 
 class Jobs:
     def __init__(self):
@@ -434,27 +456,19 @@ class MovieApp:
         return indexed
 
     def begin_render(self, body):
-        ids = body.get("captions")
-        video_id = body.get("video_id")
-        if type(video_id) is not int or not isinstance(ids, list) or not ids or len(ids) > 10000 or any(type(item) is not int for item in ids):
-            raise media.MediaError("Select at least one caption from the open video.")
         legacy_padding = body.get("padding", 0)
         padding = [body.get(f"padding_{side}", legacy_padding) for side in ("before", "after")]
         if any(type(seconds) not in (int, float) or not 0 <= seconds < 1e12 for seconds in padding):
             raise media.MediaError("Enter nonnegative numbers of seconds for before and after padding.")
         before_ms, after_ms = (round(seconds * 1000) for seconds in padding)
-        cut_mode = body.get("cut_mode", "continuous")
-        if cut_mode not in ("continuous", "selected"):
-            raise media.MediaError("Choose continuous footage or selected moments.")
+        if "cuts" in body:
+            parts = self.quote_parts(body["cuts"], before_ms, after_ms)
+        else:
+            parts = [self.timeline_part(body, before_ms, after_ms)]
         aspect = body.get("aspect", "source")
         if not isinstance(aspect, str) or aspect not in media.ASPECT_RATIOS:
             raise media.MediaError("Choose one of the listed aspect ratios.")
         remove_bars = body.get("remove_bars") is True
-        selected_ids = sorted(set(ids))
-        video, captions, excluded = self.library.selection(
-            video_id, selected_ids, include_neighbors=bool(before_ms or after_ms), revision=body.get("revision"),
-        )
-        ranges = media.clip_ranges(captions, excluded, before_ms, after_ms, cut_mode, round(video["duration"] * 1000))
         preview = body.get("preview") is True
         extension = "mp4" if preview else body.get("format")
         if extension not in ("mp4", "gif"):
@@ -475,30 +489,101 @@ class MovieApp:
             raise media.MediaError("Choose a font, size from 14 to 72, and caption placement.")
         style = {"font": font, "size": size, "position": position}
         options = {"format": extension, "cap": round(limit * 1000) if limit else None, "preview": preview, "gif_settings": gif,
-                   "ranges": ranges, "aspect": aspect, "remove_bars": remove_bars}
-        path = media.source_path(video["path"])
-        assert_same_file(path, video)
+                   "aspect": aspect, "remove_bars": remove_bars}
+        title = parts[0]["title"] if len({part["path"] for part in parts}) == 1 else parts[0]["title"] + " montage"
+        recipe = {"version": 1, "title": title, "parts": parts, "style": style, "options": options}
+        return self.start_render(recipe, body.get("confirmed_duration_ms"))
+
+    def timeline_part(self, body, before, after):
+        ids = body.get("captions")
+        video_id = body.get("video_id")
+        if type(video_id) is not int or not isinstance(ids, list) or not ids or len(ids) > 10000 or any(type(item) is not int for item in ids):
+            raise media.MediaError("Select at least one caption from the open video.")
+        cut_mode = body.get("cut_mode", "continuous")
+        if cut_mode not in ("continuous", "selected"):
+            raise media.MediaError("Choose continuous footage or selected moments.")
+        video, captions, excluded = self.library.selection(
+            video_id, sorted(set(ids)), include_neighbors=bool(before or after), revision=body.get("revision"),
+        )
+        return self.render_part(video, captions, excluded, before, after, cut_mode)
+
+    def quote_parts(self, cuts, before, after):
+        if not isinstance(cuts, list) or not 1 <= len(cuts) <= 250:
+            raise media.MediaError("Choose between 1 and 250 cuts to render.")
+        selected = []
+        for cut in cuts:
+            if not isinstance(cut, list) or not cut or any(
+                not isinstance(quote, dict) or type(quote.get("id")) is not int or
+                ("text" in quote and (not isinstance(quote["text"], str) or len(quote["text"]) > 4000))
+                for quote in cut
+            ):
+                raise media.MediaError("Choose valid quotes and enter up to 4,000 characters per caption.")
+            ids = {quote["id"] for quote in cut}
+            if len(ids) != len(cut):
+                raise media.MediaError("A group can include each source caption once.")
+            selected.extend(ids)
+        if len(selected) > 500:
+            raise media.MediaError("Choose at most 500 captions for one clip.")
+        sources, nearby = self.library.quote_sources(selected, bool(before or after))
+        parts = []
+        for cut in cuts:
+            source = sources[cut[0]["id"]]
+            if any(sources[quote["id"]]["video_id"] != source["video_id"] for quote in cut):
+                raise media.MediaError("Group quotes from one video at a time.")
+            captions = []
+            for quote in cut:
+                cue = sources[quote["id"]]
+                captions.append({"start": cue["start"], "end": cue["end"],
+                                 "text": quote.get("text", cue["text"]).replace("\r\n", "\n").replace("\r", "\n")})
+            keep = {quote["id"] for quote in cut}
+            excluded = [cue for cue in nearby.get(source["video_id"], []) if cue["cue_id"] not in keep]
+            parts.append(self.render_part(source, captions, excluded, before, after, "continuous"))
+        return parts
+
+    @staticmethod
+    def render_part(source, captions, excluded, before, after, cut_mode):
+        ranges = media.clip_ranges(captions, excluded, before, after, cut_mode, round(source["duration"] * 1000))
         if not ranges:
             raise media.MediaError("The selected captions are outside the video.")
-        duration_ms = sum(end - start for start, end in ranges)
-        if duration_ms > LONG_CLIP_MS and body.get("confirmed_duration_ms") != duration_ms:
+        return {key: source[key] for key in ("path", "title", "size", "modified", "picture")} | {
+            "captions": captions, "ranges": ranges,
+        }
+
+    def start_render(self, recipe, confirmed=None):
+        options = recipe["options"]
+        preview, extension = options["preview"], options["format"]
+        original_parts = recipe["parts"]
+        paths = {}
+        for part in original_parts:
+            if part["path"] not in paths:
+                paths[part["path"]] = media.source_path(part["path"])
+            assert_same_file(paths[part["path"]], part)
+        duration_ms = sum(end - start for part in original_parts for start, end in part["ranges"])
+        if duration_ms > LONG_CLIP_MS and confirmed != duration_ms:
             return {"confirm_duration_ms": duration_ms}
 
         group = "preview" if preview else "export"
         folder = self.previews if preview else self.exports
 
         def render(job_id, progress, cancel):
-            assert_same_file(path, video)
-            stem = re.sub(r"[^\w-]+", "-", video["title"], flags=re.ASCII).strip("-")[:50] or "clip"
+            parts = [part | {"path": paths[part["path"]]} for part in original_parts]
+            for part in parts:
+                assert_same_file(part["path"], part)
+            stem = re.sub(r"[^\w-]+", "-", recipe["title"], flags=re.ASCII).strip("-")[:50] or "clip"
             name = f"{stem}-{job_id[:12]}.{extension}"
-            data = media.render_clip(path, video["picture"], captions, style, options, folder / name, progress, cancel=cancel)
+            data = media.render_sequence(parts, recipe["style"], options, folder / name, progress, cancel=cancel)
+            for part in parts:
+                try:
+                    assert_same_file(part["path"], part)
+                except (media.MediaError, OSError):
+                    (folder / name).unlink(missing_ok=True)
+                    raise
             return data | {"url": f"/files/{group}/{name}", "filename": name, "format": extension}
 
         def discard(result):
             (folder / result["filename"]).unlink(missing_ok=True)
 
-        key = ("render", video_id, body.get("revision"), tuple(selected_ids), tuple(ranges), font, size, position,
-               aspect, remove_bars, extension, limit, tuple(gif.items()) if gif else (), preview)
+        key = ("render", json.dumps(recipe, ensure_ascii=False, sort_keys=True))
         return {"job": self.jobs.start(key, render, discard=discard)}
 
 
