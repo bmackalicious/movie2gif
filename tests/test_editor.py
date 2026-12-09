@@ -15,6 +15,7 @@ class QuoteEditorTests(unittest.TestCase):
         with patch("movie2gif.EXPORTS", root / "exports"):
             self.app = MovieApp(root / "data")
         self.addCleanup(self.app.indexing.close)
+        self.addCleanup(self.app.history.close)
         self.addCleanup(self.app.jobs.pool.shutdown)
         for name, captions in (("alpha", [
             {"text": "First quote", "start": 1000, "end": 1600},

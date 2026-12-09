@@ -1,5 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
@@ -12,7 +14,7 @@ class ExportHistoryTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
+        root = Path(folder.name).resolve()
         self.media = root / "videos"
         self.media.mkdir()
         environment = patch.dict("os.environ", {"MOVIE2GIF_MEDIA_ROOT": str(self.media)})
@@ -31,7 +33,7 @@ class ExportHistoryTests(unittest.TestCase):
             "modified": stat.st_mtime_ns, "picture": 0, "ranges": [[100, 2000]],
             "captions": [{"start": 100, "end": 2000, "text": "Edited caption"}],
         }], "style": {"font": "Arial", "size": 23, "position": "top"}, "options": {"format": "gif"}}
-        self.recipe = self.history.sign_recipe(self.recipe, self.progress, None)
+        self.recipe = self.history.snapshot_recipe(self.recipe)
 
     @staticmethod
     def progress(message, percent=None):
@@ -69,6 +71,7 @@ class ExportHistoryTests(unittest.TestCase):
         self.assertEqual(len(list(self.exports.glob("*.gif"))), 12)
 
     def test_relink_requires_identical_bytes_and_updates_saved_path(self):
+        self.history.sign_source(self.source, self.progress, None)
         entry = self.export(1, "gif")
         moved = self.source.rename(self.media / "moved.mkv")
         wrong = self.media / "different.mkv"
@@ -85,3 +88,22 @@ class ExportHistoryTests(unittest.TestCase):
         self.assertEqual((source["path"], source["status"]), (str(moved), "ready"))
         moved.write_bytes(b"now different")
         self.assertEqual(self.history.sources(entry)[0]["status"], "changed")
+
+    def test_exports_are_saved_before_the_original_is_hashed(self):
+        busy = Event()
+        busy.set()
+        self.history.start(busy.is_set)
+        self.addCleanup(self.history.close)
+        self.export(1, "mp4")
+        part = self.recipe["parts"][0]
+        self.assertIsNone(self.history.stored_hash(part["path"], part["stamp"]))
+        self.assertTrue(self.history.listing()["entries"][0]["download"])
+
+        busy.clear()
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            if self.history.stored_hash(part["path"], part["stamp"]):
+                break
+            sleep(0.05)
+        else:
+            self.fail("History did not verify the saved source in the background")

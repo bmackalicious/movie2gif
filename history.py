@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
 from time import time_ns
 
 import media
@@ -22,6 +22,14 @@ CREATE TABLE IF NOT EXISTS export_source_hashes (
     path TEXT NOT NULL, stamp TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (path, stamp)
 );
 PRAGMA user_version = 4;
+COMMIT;
+"""
+HISTORY_HASH_MIGRATION = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS pending_source_hashes (
+    path TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY (path, stamp)
+);
+PRAGMA user_version = 5;
 COMMIT;
 """
 
@@ -43,19 +51,34 @@ class ExportHistory:
         self.exports = exports
         self.previews = previews
         self.lock = Lock()
+        self.stop = Event()
+        self.wake = Event()
+        self.worker = None
         for extension in ("gif", "mp4"):
             self.prune(extension)
 
-    def sign_source(self, path, progress, cancel, *, fresh=False):
+    def start(self, render_busy):
+        self.worker = Thread(target=self.verify_sources, args=(render_busy,), name="history-checksums", daemon=True)
+        self.worker.start()
+
+    def close(self):
+        self.stop.set()
+        self.wake.set()
+        if self.worker:
+            self.worker.join(timeout=2)
+
+    def stored_hash(self, path, stamp):
+        with self.library.connection() as db:
+            row = db.execute("SELECT sha256 FROM export_source_hashes WHERE path=? AND stamp=?",
+                             (str(path), json.dumps(stamp))).fetchone()
+        return row["sha256"] if row else None
+
+    def sign_source(self, path, progress, cancel, *, fresh=False, yield_to_render=None):
         media.check_cancelled(cancel)
         stamp = stat_stamp(path.stat())
         encoded = json.dumps(stamp)
-        if not fresh:
-            with self.library.connection() as db:
-                row = db.execute("SELECT sha256 FROM export_source_hashes WHERE path=? AND stamp=?",
-                                 (str(path), encoded)).fetchone()
-            if row:
-                return stamp, row["sha256"]
+        if not fresh and (digest := self.stored_hash(path, stamp)):
+            return stamp, digest
 
         digest = sha256()
         total = 0
@@ -67,6 +90,8 @@ class ExportHistory:
                 raise media.MediaError("The source video changed during verification.")
             while chunk := source.read(8 * 1024 * 1024):
                 media.check_cancelled(cancel)
+                if yield_to_render and yield_to_render():
+                    raise InterruptedError
                 digest.update(chunk)
                 total += len(chunk)
                 percent = min(99, total * 100 // max(1, stamp[0]))
@@ -85,15 +110,47 @@ class ExportHistory:
             """, (str(path), encoded, hashed))
         return stamp, hashed
 
-    def sign_recipe(self, recipe, progress, cancel):
-        signatures = {}
+    def snapshot_recipe(self, recipe):
+        snapshots = {}
         for part in source_versions(recipe):
             path = media.source_path(part["path"])
-            stamp, digest = self.sign_source(path, progress, cancel)
-            if stamp[:2] != [part["size"], part["modified"]] or (part.get("sha256") and digest != part["sha256"]):
-                raise media.MediaError(f"{part['title']} changed. Relink the original video from History.")
-            signatures[part["path"]] = {"stamp": stamp, "sha256": digest}
-        return recipe | {"parts": [part | signatures[part["path"]] for part in recipe["parts"]]}
+            stamp = stat_stamp(path.stat())
+            if stamp[:2] != [part["size"], part["modified"]] or ("stamp" in part and part["stamp"] != stamp):
+                raise media.MediaError(f"{part['title']} changed. Check the source video or relink it from History.")
+            snapshots[part["path"]] = {"path": str(path), "stamp": stamp}
+        return recipe | {"parts": [part | snapshots[part["path"]] for part in recipe["parts"]]}
+
+    def verify_sources(self, render_busy):
+        while not self.stop.is_set():
+            self.wake.clear()
+            if render_busy():
+                self.stop.wait(0.5)
+                continue
+            with self.library.connection() as db:
+                pending = db.execute("SELECT path,stamp FROM pending_source_hashes ORDER BY rowid LIMIT 1").fetchone()
+            if pending is None:
+                self.wake.wait(2)
+                continue
+            try:
+                path = media.source_path(pending["path"])
+                if stat_stamp(path.stat()) == json.loads(pending["stamp"]):
+                    self.sign_source(path, lambda *_: None, self.stop, yield_to_render=render_busy)
+            except InterruptedError:
+                continue
+            except media.RenderCancelled:
+                return
+            except (OSError, media.MediaError):
+                pass
+            with self.library.connection() as db:
+                db.execute("DELETE FROM pending_source_hashes WHERE path=? AND stamp=?", tuple(pending))
+
+    @staticmethod
+    def queue_hash(db, part):
+        if not part.get("sha256"):
+            db.execute("""
+                INSERT OR IGNORE INTO pending_source_hashes(path, stamp)
+                SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM export_source_hashes WHERE path=? AND stamp=?)
+            """, (part["path"], json.dumps(part["stamp"])) * 2)
 
     def save(self, entry_id, recipe, filename, seconds, thumbnail):
         extension = recipe["options"]["format"]
@@ -109,6 +166,10 @@ class ExportHistory:
                         filename=excluded.filename, thumbnail=coalesce(excluded.thumbnail,export_history.thumbnail)
                 """, (entry_id, recipe["title"], extension, " ".join(excerpt.split())[:145], time_ns(), seconds,
                       filename, thumbnail, json.dumps(recipe, ensure_ascii=False)))
+                for part in source_versions(recipe):
+                    if "stamp" in part:
+                        self.queue_hash(db, part)
+            self.wake.set()
             if previous and previous["filename"] and previous["filename"] != filename:
                 self.remove_file(self.exports / previous["filename"])
             if previous and thumbnail and previous["thumbnail"] and previous["thumbnail"] != thumbnail:
@@ -194,17 +255,36 @@ class ExportHistory:
             raise media.MediaError("The source was already relinked. Refresh History and try again.")
         if path.stat().st_size != expected["size"]:
             raise media.MediaError("This file does not match the original video.")
-        stamp, digest = self.sign_source(path, progress, cancel, fresh=True)
-        if digest != expected["sha256"]:
-            raise media.MediaError("This file does not match the original video.")
+        stamp = stat_stamp(path.stat())
+        digest = expected.get("sha256") or self.stored_hash(expected["path"], expected["stamp"])
+        same_file = stamp[4] and (stamp[:2], stamp[3:]) == (expected["stamp"][:2], expected["stamp"][3:])
+        if not digest and not same_file:
+            try:
+                current = media.source_path(expected["path"])
+                if stat_stamp(current.stat()) == expected["stamp"]:
+                    current_stamp, current_digest = self.sign_source(current, progress, cancel)
+                    if current_stamp == expected["stamp"]:
+                        digest = current_digest
+            except (OSError, media.MediaError):
+                pass
+            if not digest:
+                raise media.MediaError("The original checksum is unavailable. Restore the original file or select the same file on its original drive.")
+        if digest:
+            stamp, replacement_hash = self.sign_source(path, progress, cancel, fresh=True)
+            if replacement_hash != digest:
+                raise media.MediaError("This file does not match the original video.")
         previous_path = expected["path"]
         with self.lock, self.library.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             recipe = json.loads(db.execute("SELECT recipe FROM export_history WHERE id=?", (entry_id,)).fetchone()["recipe"])
-            if not any(part["path"] == previous_path and part["sha256"] == expected["sha256"] for part in recipe["parts"]):
+            if not any(part["path"] == previous_path and part["stamp"] == expected["stamp"] for part in recipe["parts"]):
                 raise media.MediaError("The source was relinked while this file was checked. Refresh History and try again.")
             for part in recipe["parts"]:
-                if part["path"] == previous_path and part["sha256"] == expected["sha256"]:
+                if part["path"] == previous_path and part["stamp"] == expected["stamp"]:
                     part.update(path=str(path), stamp=stamp, size=stamp[0], modified=stamp[1])
+                    if digest:
+                        part["sha256"] = digest
+                    self.queue_hash(db, part)
             db.execute("UPDATE export_history SET recipe=? WHERE id=?", (json.dumps(recipe, ensure_ascii=False), entry_id))
+        self.wake.set()
         return {"entry_id": entry_id, "name": Path(path).name}

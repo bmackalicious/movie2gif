@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
 
-from history import ExportHistory, HISTORY_MIGRATION, stat_stamp
+from history import ExportHistory, HISTORY_HASH_MIGRATION, HISTORY_MIGRATION, stat_stamp
 from indexing import IndexQueue, QUEUE_MIGRATION
 import media
 
@@ -148,7 +148,8 @@ class Library:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            migrations = SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION, QUEUE_MIGRATION, HISTORY_MIGRATION
+            migrations = (SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION, QUEUE_MIGRATION,
+                          HISTORY_MIGRATION, HISTORY_HASH_MIGRATION)
             for migration in migrations[version:]:
                 db.executescript(migration)
 
@@ -341,10 +342,17 @@ class Jobs:
         self.lock = Lock()
         self.items = {}
 
+    def pending_render(self):
+        return any(job["cancel"] is not None and job["state"] in {"queued", "running", "cancelling"}
+                   for job in self.items.values())
+
+    def render_busy(self):
+        with self.lock:
+            return self.pending_render()
+
     def between_renders(self, claim):
         with self.lock:
-            if not any(job["cancel"] is not None and job["state"] in {"queued", "running", "cancelling"}
-                       for job in self.items.values()):
+            if not self.pending_render():
                 return claim()
         return None
 
@@ -452,6 +460,7 @@ class MovieApp:
             path.mkdir(parents=True, exist_ok=True)
         self.history = ExportHistory(self.library, self.exports, self.previews)
         self.indexing = IndexQueue(self.library, self.index_video, self.jobs.between_renders)
+        self.history.start(self.jobs.render_busy)
 
     def videos(self):
         videos = self.library.listing()
@@ -626,8 +635,8 @@ class MovieApp:
         folder = self.previews if preview else self.exports
 
         def render(job_id, progress, cancel):
-            signed = recipe if preview else self.history.sign_recipe(recipe, progress, cancel)
-            parts = [part | {"path": paths[part["path"]]} for part in signed["parts"]]
+            signed = recipe if preview else self.history.snapshot_recipe(recipe)
+            parts = [part | {"path": paths[original["path"]]} for part, original in zip(signed["parts"], original_parts)]
             for part in parts:
                 assert_same_file(part["path"], part)
             stem = re.sub(r"[^\w-]+", "-", recipe["title"], flags=re.ASCII).strip("-")[:50] or "clip"
@@ -901,6 +910,7 @@ def main():
             pass
         finally:
             server.app.indexing.close()
+            server.app.history.close()
             server.app.jobs.pool.shutdown(cancel_futures=True)
 
 
