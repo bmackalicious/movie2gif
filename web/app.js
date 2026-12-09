@@ -728,6 +728,9 @@ let delay;
 fields.search.addEventListener("input", () => {
   state.searchRequest++;
   clearTimeout(delay);
+  $("results").replaceChildren();
+  $("search-results").hidden = !fields.search.value.trim();
+  $("result-count").textContent = "Searching…";
   delay = setTimeout(searchLibrary, 180);
 });
 $("search-form").addEventListener("submit", (event) => {
