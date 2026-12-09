@@ -143,7 +143,6 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .editor-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin: 1px 1px 15px; }
 h1 { font-size: clamp(25px, 3.1vw, 44px); font-weight: 750; letter-spacing: -.052em; line-height: 1.1; }
 .subline { font-size: 13px; color: var(--muted); margin-top: 6px; line-height: 1.45; }
-.time-chip { padding: 5px 8px; border: 1px solid #e0d6f2; border-radius: 6px; white-space: nowrap; background: #fcfaff; font-size: 11px; font-variant-numeric: tabular-nums; color: #674ba8; }
 .viewer {
   position: relative; width: 100%; aspect-ratio: 16/9; border-radius: 13px; overflow: hidden; isolation: isolate;
   background: #171322; box-shadow: 0 3px 14px #21153628;
@@ -158,6 +157,9 @@ h1 { font-size: clamp(25px, 3.1vw, 44px); font-weight: 750; letter-spacing: -.05
 .viewer-label { position: absolute; top: 11px; left: 11px; padding: 4px 8px; border-radius: 5px; background: #171323c9; color: white; font-size: 11px; pointer-events: none; }
 .caption-panel { margin-top: 18px; overflow: hidden; }
 .caption-heading { padding: 14px 15px; border-bottom: 1px solid var(--line); }
+.timeline-summary { padding: 14px 15px; cursor: pointer; font-size: 14px; font-weight: 650; }
+.timeline-summary:hover { background: #faf7ff; }
+#edit-no-quotes { padding-left: 15px; }
 .caption-list { max-height: 342px; overflow: auto; scrollbar-color: #d7cce8 transparent; }
 .caption-list .empty-text { padding: 15px; }
 .cue {
@@ -170,7 +172,6 @@ h1 { font-size: clamp(25px, 3.1vw, 44px); font-weight: 750; letter-spacing: -.05
 .cue input { margin: 0; width: 15px; height: 15px; align-self: center; }
 .cue time { color: #705b96; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cue-text { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-.cue-match { display: block; margin-top: 3px; color: #705b96; font-size: 11.5px; }
 .pagination { display: flex; align-items: center; justify-content: space-between; padding: 6px 9px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
 
 .settings-sections { display: grid; gap: 6px; margin-top: 14px; }
@@ -275,7 +276,6 @@ dialog::backdrop { background: #19102f75; backdrop-filter: blur(2px); }
   .source-row { display: grid; }
   .source-actions { justify-content: start; }
   .editor-heading { align-items: start; }
-  .time-chip { white-space: normal; text-align: right; }
   .caption-list { max-height: 280px; }
 }
 @media (max-width: 385px) {

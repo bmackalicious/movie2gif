@@ -271,6 +271,24 @@ class Library:
         return {"offset": offset, "count": count, "captions": [dict(row) for row in rows],
                 "revision": revision, "focus": focus, "match": dict(match) if match else None}
 
+    def cue_timeline(self, video_id, offset, focus=None):
+        with self.connection() as db:
+            db.execute("BEGIN")
+            if focus is not None:
+                match = db.execute("SELECT start FROM source_cues WHERE video_id=? AND id=?", (video_id, focus)).fetchone()
+                if match is None:
+                    raise media.MediaError("This caption changed. Search again to see the latest captions.")
+                previous = db.execute("""
+                    SELECT count(*) FROM source_cues WHERE video_id=? AND (start,id)<(?,?)
+                """, (video_id, match["start"], focus)).fetchone()[0]
+                offset = (previous // 100) * 100
+            rows = db.execute("""
+                SELECT id AS cue_id, start, end, text FROM source_cues WHERE video_id=?
+                ORDER BY start, id LIMIT 100 OFFSET ?
+            """, (video_id, offset)).fetchall()
+            count = db.execute("SELECT count(*) FROM source_cues WHERE video_id=?", (video_id,)).fetchone()[0]
+        return {"offset": offset, "count": count, "captions": [dict(row) for row in rows], "focus": focus}
+
     def selection(self, video_id, ids, include_neighbors=False, revision=None):
         selected_ids = json.dumps(ids)
         with self.connection() as db:
@@ -777,7 +795,10 @@ class LocalHandler(BaseHTTPRequestHandler):
             offset = max(0, int(args.get("offset", [0])[0]))
             focus = int(args["focus"][0]) if "focus" in args else None
             cue = int(args["cue"][0]) if "cue" in args else None
-            self.json_response(self.app.library.timeline(int(match[1]), offset, focus, cue))
+            if args.get("individual") == ["1"]:
+                self.json_response(self.app.library.cue_timeline(int(match[1]), offset, cue))
+            else:
+                self.json_response(self.app.library.timeline(int(match[1]), offset, focus, cue))
         elif match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})", path):
             job = self.app.jobs.read(match[1]) or self.app.indexing.read(match[1])
             self.json_response(job or {"error": "This job has expired."}, HTTPStatus.OK if job else HTTPStatus.NOT_FOUND)

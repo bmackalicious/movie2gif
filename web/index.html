@@ -52,8 +52,7 @@
     <section class="edit-workspace" id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" hidden>
     <section class="editor" aria-label="Clip editor">
       <div class="editor-heading">
-        <div><h1 id="movie-title">Make a clip</h1><p id="movie-meta" class="subline">Add a video to start selecting captions.</p></div>
-        <span id="range" class="time-chip" title="First and last selected caption times in the source video" hidden></span>
+        <div><h1>Edit clip</h1><p id="movie-meta" class="subline">Add quotes in Search or browse captions in Sources.</p></div>
       </div>
       <div class="viewer" id="viewer">
         <div id="viewer-placeholder" class="viewer-placeholder">
@@ -64,15 +63,16 @@
         <video id="player" controls playsinline preload="metadata" hidden></video>
         <span class="viewer-label" id="viewer-status" hidden>Source frame</span>
       </div>
-      <section class="caption-panel" id="sequence-editor" aria-labelledby="sequence-title" hidden>
-        <div class="caption-heading"><div><h2 id="sequence-title">Quotes and reference frames</h2></div></div>
-        <ol class="cut-list edit-cuts" id="edit-cut-list"></ol>
-      </section>
-      <div class="caption-panel" id="timeline-editor">
+      <section class="caption-panel" aria-labelledby="sequence-title">
         <div class="caption-heading">
-          <div><h2>Captions</h2><p id="caption-summary">Select the lines you want on screen.</p></div>
-          <button type="button" class="button ghost" id="clear-selection" disabled>Clear</button>
+          <h2 id="sequence-title">Quotes and reference frames</h2>
+          <button type="button" class="button ghost" id="join-cuts" hidden>Group all cuts</button>
         </div>
+        <ol class="cut-list edit-cuts" id="edit-cut-list"></ol>
+        <p class="empty-text" id="edit-no-quotes">Add quotes to start editing.</p>
+      </section>
+      <details class="caption-panel" id="timeline-editor" hidden>
+        <summary class="timeline-summary" id="timeline-title">Browse source captions</summary>
         <div id="caption-list" class="caption-list">
           <p class="empty-text">Captions will appear here after a video is indexed.</p>
         </div>
@@ -81,7 +81,7 @@
           <span id="page-range"></span>
           <button class="button ghost" type="button" id="next">Next ›</button>
         </nav>
-      </div>
+      </details>
     </section>
 
     <aside class="sidebar settings" aria-label="Caption and export settings">
@@ -101,10 +101,6 @@
         <details class="settings-section">
           <summary id="footage-heading">Footage</summary>
           <fieldset aria-labelledby="footage-heading">
-            <div class="segmented" id="timeline-footage" role="group" aria-label="Clip mode">
-              <label><input type="radio" name="cut-mode" id="continuous-mode" checked disabled><span>Continuous</span></label>
-              <label><input type="radio" name="cut-mode" id="selected-mode" disabled><span>Selected only</span></label>
-            </div>
             <fieldset class="padding-settings" aria-describedby="padding-note">
               <legend>Padding (seconds)</legend>
               <div class="padding-inputs">

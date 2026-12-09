@@ -1,20 +1,20 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const fields = Object.fromEntries(["search", "font", "size", "position", "continuous-mode", "selected-mode", "padding-before", "padding-after", "remove-bars",
+const fields = Object.fromEntries(["search", "font", "size", "position", "padding-before", "padding-after", "remove-bars",
   "aspect", "export-profile", "limit", "path", "track"].map((id) => [id, $(id)]));
 const gifInputs = Object.fromEntries(["edge", "fps", "colors", "dither", "loop"].map((key) => [key, $("gif-" + key)]));
 const exportStorageKey = "movie2gif.export-profiles";
 const state = {
-  videos: [], sample: null, current: null, selected: new Map(), captions: [],
-  offset: 0, count: 0, captionRevision: null, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
+  videos: [], sample: null, current: null, captions: [], previewQuote: null,
+  offset: 0, count: 0, timelineRequest: 0, searchRequest: 0, fileRequest: 0,
   browseRequest: 0, browseFolder: "",
   pendingFile: null, importing: false, rendering: false, revision: 0,
   renderJob: null, cancelling: false,
   exportDefaults: null, exportSettings: {},
   indexingVersion: "0", indexingPoll: null, indexingRequest: 0, queueAttention: "",
   searchQuery: "", similarSearch: false,
-  cuts: [], editMode: "timeline", tab: "search",
+  cuts: [], tab: "search",
   historyCursor: null, historyRequest: 0, sourceRequest: 0, relink: null,
   renderStatus: "render-status", trackRequest: 0, trackSource: null,
 };
@@ -73,8 +73,8 @@ function showSourceFrame() {
     player.removeAttribute("src");
     player.load();
   }
-  const first = state.cuts[0]?.[0];
-  const poster = state.editMode === "quotes" ? (first && frameUrl(first, "middle")) : state.current?.poster;
+  const quote = state.previewQuote || state.cuts[0]?.[0];
+  const poster = quote ? frameUrl(quote, "middle") : state.current?.poster;
   $("poster").hidden = !poster;
   if (poster) {
     if ($("poster").getAttribute("src") !== poster) $("poster").src = poster;
@@ -164,19 +164,9 @@ function selectTab(name) {
   }
 }
 
-function setEditorMode(mode) {
-  state.editMode = mode;
-  $("sequence-editor").hidden = mode !== "quotes";
-  $("timeline-editor").hidden = mode !== "timeline";
-  $("timeline-footage").hidden = mode !== "timeline";
-}
-
 function openQuoteEditor() {
-  setEditorMode("quotes");
-  $("movie-title").textContent = "Edit quote list";
   selectTab("edit");
-  renderCutLists();
-  changeSelection();
+  if (!state.current && state.cuts[0]?.[0]?.video_id) openVideo(state.cuts[0][0].video_id, null, false);
 }
 
 function frameUrl(quote, position) {
@@ -202,17 +192,32 @@ function referenceFrames(quote, onlyQuote) {
 }
 
 function updateCuts() {
+  if (!state.cuts.some(cut => cut.includes(state.previewQuote))) state.previewQuote = null;
   renderCutLists();
-  if (state.editMode === "quotes") changeSelection();
+  syncTimelineSelection();
+  changeSelection();
 }
 
 function addQuote(hit) {
   if (state.cuts.length >= 250 || state.cuts.flat().length >= 500) {
     message("quote-list-message", "This clip has reached the quote list limit.");
-    return;
+    return false;
   }
-  state.cuts.push([{ ...hit, renderedText: hit.text }]);
+  const quote = { ...hit, renderedText: hit.text };
+  state.cuts.push([quote]);
+  state.previewQuote = quote;
   message("quote-list-message", "Added quote from " + hit.title + ".");
+  updateCuts();
+  return true;
+}
+
+function canJoin(quotes) {
+  return quotes.every(quote => quote.video_id === quotes[0].video_id)
+    && new Set(quotes.map(quote => quote.cue_id)).size === quotes.length;
+}
+
+function removeQuote(quote) {
+  state.cuts = state.cuts.map(cut => cut.filter(item => item !== quote)).filter(cut => cut.length);
   updateCuts();
 }
 
@@ -243,7 +248,9 @@ function renderCutList(container, editing, onlyQuote) {
           $("quote-list").querySelector(`[data-cut="${index}"][data-quote="${ordinal}"]`).textContent = text.value;
           changeSelection();
         });
-        row.append(label, text, referenceFrames(quote, onlyQuote));
+        const frames = referenceFrames(quote, onlyQuote);
+        row.append(label, text, frames);
+        if (cut.length > 1) row.append(cutButton("Remove quote", () => removeQuote(quote)));
       } else {
         const text = create("p", "cut-quote", quote.renderedText);
         text.dataset.cut = index;
@@ -260,7 +267,7 @@ function renderCutList(container, editing, onlyQuote) {
     controls.append(cutButton("Move up", () => move(-1), index === 0),
       cutButton("Move down", () => move(1), index === state.cuts.length - 1));
     const previous = state.cuts[index - 1];
-    if (previous?.[0].video_id === cut[0].video_id && !cut.some(quote => previous.some(prior => prior.cue_id === quote.cue_id))) {
+    if (previous && canJoin([...previous, ...cut])) {
       controls.append(cutButton("Group with previous", () => {
         state.cuts.splice(index - 1, 2, [...previous, ...cut]);
         updateCuts();
@@ -285,8 +292,10 @@ function renderCutLists() {
   const count = state.cuts.reduce((total, cut) => total + cut.length, 0);
   $("edit-quotes").disabled = !count;
   $("quote-list-count").textContent = count ? count + (count === 1 ? " quote" : " quotes") : "No quotes added";
+  $("edit-no-quotes").hidden = Boolean(count);
+  $("join-cuts").hidden = state.cuts.length < 2 || !canJoin(state.cuts.flat());
   renderCutList($("quote-list"), false, count === 1);
-  if (state.editMode === "quotes") renderCutList($("edit-cut-list"), true, count === 1);
+  renderCutList($("edit-cut-list"), true, count === 1);
 }
 
 async function loadLibrary() {
@@ -374,75 +383,82 @@ async function searchLibrary(similar = false) {
   }
 }
 
-async function openVideo(id, cue = null, refresh = false, switchTab = true) {
+async function openVideo(id, cue = null, switchTab = true) {
   const video = state.videos.find((item) => item.id === id);
   if (!video) return;
   const same = state.current?.id === id;
-  setEditorMode("timeline");
   if (switchTab) selectTab("edit");
-  if (!same || refresh) {
-    state.current = video;
-    state.selected.clear();
+  state.current = video;
+  if (!same) {
     state.captions = [];
-    state.captionRevision = null;
     $("caption-list").replaceChildren();
     $("pagination").hidden = true;
   }
-  $("movie-title").textContent = video.title;
-  const source = video.track.bitmap ? "Image captions converted locally" : "Embedded text captions";
-  $("movie-meta").textContent = time(video.duration * 1000) + " · " + source;
-  changeSelection();
-  renderLibrary();
-  await loadTimeline(same && !refresh && cue === null ? state.offset : 0, cue);
+  $("timeline-title").textContent = "Browse source captions · " + video.title;
+  $("timeline-editor").hidden = false;
+  if (switchTab) $("timeline-editor").open = true;
+  if (!state.cuts.length) showSourceFrame();
+  await loadTimeline(same && cue === null ? state.offset : 0, cue);
 }
 
 async function loadTimeline(offset, cue = null) {
   if (!state.current) return;
   const token = ++state.timelineRequest;
-  const query = new URLSearchParams({ offset });
+  const query = new URLSearchParams({ offset, individual: 1 });
   if (cue !== null) query.set("cue", cue);
   try {
     const data = await api("/api/videos/" + state.current.id + "/captions?" + query);
     if (token !== state.timelineRequest) return;
-    if (state.captionRevision !== null && state.captionRevision !== data.revision) {
-      state.selected.clear();
-      changeSelection();
-    }
-    state.captionRevision = data.revision;
     state.offset = data.offset;
     state.count = data.count;
-    state.captions = data.captions;
-    renderTimeline(data.focus, data.match);
+    state.captions = data.captions.map(caption => ({ ...caption, video_id: state.current.id, title: state.current.title }));
+    if (cue !== null) {
+      const selected = state.cuts.flat().find(quote => quote.cue_id === cue);
+      if (selected) {
+        state.previewQuote = selected;
+        showSourceFrame();
+      } else {
+        const hit = state.captions.find(caption => caption.cue_id === cue);
+        if (hit) addQuote(hit);
+      }
+    }
+    renderTimeline(data.focus);
   } catch (error) {
     if (token === state.timelineRequest) $("caption-list").replaceChildren(create("p", "empty-text", error.message));
   }
 }
 
-function renderTimeline(focus, match) {
+function syncTimelineSelection() {
+  const selected = new Set(state.cuts.flat().map(quote => quote.cue_id));
+  for (const check of $("caption-list").querySelectorAll("input[data-cue]")) {
+    check.checked = selected.has(Number(check.dataset.cue));
+    check.closest("label").classList.toggle("selected", check.checked);
+  }
+}
+
+function renderTimeline(focus) {
   const list = $("caption-list");
   list.replaceChildren();
   for (const caption of state.captions) {
     const row = create("label", "cue");
     const check = create("input");
     check.type = "checkbox";
-    check.checked = state.selected.has(caption.id);
-    row.classList.toggle("selected", check.checked);
-    row.classList.toggle("focused", focus === caption.id);
+    check.dataset.cue = caption.cue_id;
+    row.classList.toggle("focused", focus === caption.cue_id);
     const stamp = create("time", "", time(caption.start));
     stamp.title = time(caption.start, true) + " to " + time(caption.end, true);
-    const text = create("span", "cue-text", caption.text);
-    if (focus === caption.id && match) {
-      text.append(create("small", "cue-match", "Match at " + time(match.start, true) + " · " + match.text));
-    }
-    row.append(check, stamp, text);
+    row.append(check, stamp, create("span", "cue-text", caption.text));
     check.addEventListener("change", () => {
-      if (check.checked) state.selected.set(caption.id, caption);
-      else state.selected.delete(caption.id);
-      row.classList.toggle("selected", check.checked);
-      changeSelection();
+      if (check.checked) {
+        if (!addQuote(caption)) check.checked = false;
+      } else {
+        state.cuts = state.cuts.map(cut => cut.filter(quote => quote.cue_id !== caption.cue_id)).filter(cut => cut.length);
+        updateCuts();
+      }
     });
     list.append(row);
   }
+  syncTimelineSelection();
   if (!state.captions.length) list.append(create("p", "empty-text", "No captions on this page."));
   $("pagination").hidden = state.count <= 100;
   $("page-range").textContent = (state.offset + 1) + "–" + Math.min(state.offset + 100, state.count) + " of " + state.count;
@@ -516,18 +532,13 @@ function saveProfileChanges() {
 }
 
 function updateActions() {
-  const locked = (state.editMode === "quotes" ? !state.cuts.length : !state.selected.size) || state.rendering;
+  const locked = !state.cuts.length || state.rendering;
   $("preview").disabled = locked;
   $("export").disabled = locked;
   $("cancel-render").hidden = !state.renderJob || state.renderStatus !== "render-status";
   $("cancel-render").disabled = state.cancelling;
   $("history-cancel").hidden = !state.renderJob || state.renderStatus !== "history-status";
   $("history-cancel").disabled = state.cancelling;
-  $("clear-selection").disabled = !state.selected.size;
-  const hasMultiple = state.selected.size >= 2;
-  fields["continuous-mode"].disabled = !hasMultiple;
-  fields["selected-mode"].disabled = !hasMultiple;
-  if (!hasMultiple) fields["continuous-mode"].checked = true;
   $("export").textContent = "Export " + format().toUpperCase() + " ↗";
   $("mms-field").hidden = currentProfile() !== "mms";
   $("gif-settings").hidden = format() !== "gif";
@@ -538,22 +549,8 @@ function updateActions() {
 
 function changeSelection() {
   state.revision++;
-  const selected = [...state.selected.values()];
-  const count = selected.length;
-  $("caption-summary").textContent = count
-    ? count + (count === 1 ? " caption selected" : " captions selected") : "Select the lines you want on screen.";
-  if (state.editMode === "quotes") {
-    const length = state.cuts.length;
-    $("movie-meta").textContent = length ? length + (length === 1 ? " cut" : " cuts") : "Add quotes in Search to make a clip.";
-    $("range").hidden = true;
-  } else {
-    $("range").hidden = !count;
-  }
-  if (count && state.editMode === "timeline") {
-    const start = Math.min(...selected.map((cue) => cue.start));
-    const end = Math.max(...selected.map((cue) => cue.end));
-    $("range").textContent = time(start, true) + " – " + time(end, true);
-  }
+  const count = state.cuts.length;
+  $("movie-meta").textContent = count ? count + (count === 1 ? " cut" : " cuts") : "Add quotes in Search or browse captions in Sources.";
   showSourceFrame();
   if (!state.rendering) message("render-status", "");
   $("download").hidden = true;
@@ -614,8 +611,7 @@ function finishRender() {
 }
 
 async function renderClip(preview) {
-  const quotes = state.editMode === "quotes";
-  if (state.rendering || (quotes ? !state.cuts.length : !state.current || !state.selected.size)) return;
+  if (state.rendering || !state.cuts.length) return;
   const profile = currentProfile();
   const gif = format() === "gif";
   const settings = [fields.size, fields["padding-before"], fields["padding-after"]];
@@ -636,10 +632,8 @@ async function renderClip(preview) {
   message("render-status", "Preparing clip…");
   try {
     const body = {
-      ...(quotes ? { cuts: state.cuts.map(cut => cut.map(quote => ({ id: quote.cue_id, text: quote.renderedText }))) }
-        : { video_id: state.current.id, captions: [...state.selected.keys()], revision: state.captionRevision }),
+      cuts: state.cuts.map(cut => cut.map(quote => ({ id: quote.cue_id, text: quote.renderedText }))),
       font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
-      cut_mode: fields["selected-mode"].checked ? "selected" : "continuous",
       padding_before: Number(fields["padding-before"].value),
       padding_after: Number(fields["padding-after"].value), remove_bars: fields["remove-bars"].checked,
       aspect: fields.aspect.value,
@@ -1081,7 +1075,7 @@ async function indexVideo(event) {
 
 let delay;
 function goToTab(name) {
-  if (name === "edit" && state.cuts.length && state.editMode !== "quotes") openQuoteEditor();
+  if (name === "edit") openQuoteEditor();
   else selectTab(name);
   if (name === "history") loadHistory();
 }
@@ -1099,6 +1093,10 @@ tabs.forEach((tab, index) => {
   });
 });
 $("edit-quotes").addEventListener("click", openQuoteEditor);
+$("join-cuts").addEventListener("click", () => {
+  state.cuts = [state.cuts.flat()];
+  updateCuts();
+});
 $("history-favorites").addEventListener("change", () => loadHistory());
 $("history-older").addEventListener("click", () => loadHistory(true));
 $("history-cancel").addEventListener("click", cancelRender);
@@ -1121,12 +1119,7 @@ $("search-form").addEventListener("submit", (event) => {
 });
 $("prev").addEventListener("click", () => loadTimeline(Math.max(0, state.offset - 100)));
 $("next").addEventListener("click", () => loadTimeline(state.offset + 100));
-$("clear-selection").addEventListener("click", () => {
-  state.selected.clear();
-  renderTimeline();
-  changeSelection();
-});
-for (const id of ["font", "size", "position", "continuous-mode", "selected-mode", "padding-before", "padding-after", "remove-bars", "aspect"]) {
+for (const id of ["font", "size", "position", "padding-before", "padding-after", "remove-bars", "aspect"]) {
   fields[id].addEventListener("change", changeSelection);
 }
 for (const control of document.querySelectorAll('input[name="format"]')) control.addEventListener("change", updateActions);
@@ -1175,7 +1168,7 @@ $("probe").addEventListener("click", checkFile);
 $("import-form").addEventListener("submit", indexVideo);
 
 loadLibrary().then(() => {
-  if (state.videos.length) openVideo(state.videos[0].id, null, false, false);
+  if (state.videos.length) openVideo(state.videos[0].id, null, false);
 }).catch((error) => {
   $("library-message").hidden = false;
   $("library-message").textContent = error.message;

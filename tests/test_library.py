@@ -36,6 +36,9 @@ class LibrarySearchTests(unittest.TestCase):
             page = library.timeline(1, 0, None, hit["cue_id"])
             self.assertEqual(page["match"]["start"], hit["start"])
             self.assertEqual(page["focus"], page["captions"][0]["id"])
+            exact = library.cue_timeline(1, 0, hit["cue_id"])
+            self.assertEqual(exact["focus"], hit["cue_id"])
+            self.assertEqual([cue["text"] for cue in exact["captions"]], ["Take cover!", "Me, too."])
 
     def test_refresh_invalidates_old_caption_references(self):
         library = Library(self.folder)
