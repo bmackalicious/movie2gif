@@ -21,6 +21,10 @@ const state = {
 const releaseDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
+const sourceOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const sourceSizes = Object.fromEntries(["kilobyte", "megabyte"].map(unit => [unit,
+  new Intl.NumberFormat(undefined, { style: "unit", unit, maximumFractionDigits: 1 }),
+]));
 
 async function api(path, body) {
   const options = body === undefined ? {} : {
@@ -87,16 +91,29 @@ function renderLibrary() {
   const library = $("videos");
   library.replaceChildren();
   const count = state.videos.length;
+  const words = $("source-search").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const property = $("source-sort").value;
+  const direction = $("source-order").value === "desc" ? -1 : 1;
+  const sources = state.videos.filter(video => {
+    if (!words.length) return true;
+    const fields = [video.title, video.path, trackLabel(video.track)].join(" ").toLocaleLowerCase();
+    return words.every(word => fields.includes(word));
+  }).sort((left, right) => {
+    const a = left[property], b = right[property];
+    const order = typeof a === "number" ? a - b : sourceOrder.compare(a, b);
+    return direction * order || sourceOrder.compare(left.title, right.title) || left.id - right.id;
+  });
   $("library-count").textContent = count ? count + (count === 1 ? " video" : " videos") : "No videos";
-  $("sources-count").textContent = count ? count + (count === 1 ? " indexed source" : " indexed sources") : "No indexed sources";
+  $("sources-count").textContent = words.length ? `${sources.length} of ${count} sources`
+    : count ? count + (count === 1 ? " indexed source" : " indexed sources") : "No indexed sources";
   if (!count) library.append(create("p", "empty-text", "Add a video to make its captions searchable."));
-  for (const video of state.videos) {
+  else if (!sources.length) library.append(create("p", "empty-text", "No source files match your search."));
+  for (const video of sources) {
     const row = create("article", "source-row");
     const details = create("div", "source-details");
     const captions = video.caption_count.toLocaleString() + (video.caption_count === 1 ? " caption" : " captions");
     const unit = video.size < 1e6 ? "kilobyte" : "megabyte";
-    const size = new Intl.NumberFormat(undefined, { style: "unit", unit, maximumFractionDigits: 1 })
-      .format(video.size / (unit === "kilobyte" ? 1e3 : 1e6));
+    const size = sourceSizes[unit].format(video.size / (unit === "kilobyte" ? 1e3 : 1e6));
     details.append(create("strong", "", video.title), create("p", "", video.path),
       create("small", "", [captions, time(video.duration * 1000), size].join(" · ")),
       create("small", "", "Indexed track · " + trackLabel(video.track)));
@@ -299,6 +316,9 @@ function renderCutList(container, editing, onlyQuote) {
 function renderCutLists() {
   const count = state.cuts.reduce((total, cut) => total + cut.length, 0);
   $("edit-quotes").disabled = !count;
+  $("clear-quotes").disabled = !count;
+  const cuts = state.cuts.length;
+  $("cut-count").textContent = cuts + (cuts === 1 ? " cut" : " cuts");
   $("quote-list-count").textContent = count ? count + (count === 1 ? " quote" : " quotes") : "No quotes added";
   $("edit-no-quotes").hidden = Boolean(count);
   $("join-cuts").hidden = state.cuts.length < 2 || !canJoin(state.cuts.flat());
@@ -412,6 +432,7 @@ async function openVideo(id, cue = null, switchTab = true) {
 async function loadTimeline(offset, cue = null) {
   if (!state.current) return;
   const token = ++state.timelineRequest;
+  const draft = state.cuts;
   const query = new URLSearchParams({ offset, individual: 1 });
   if (cue !== null) query.set("cue", cue);
   try {
@@ -420,7 +441,7 @@ async function loadTimeline(offset, cue = null) {
     state.offset = data.offset;
     state.count = data.count;
     state.captions = data.captions.map(caption => ({ ...caption, video_id: state.current.id, title: state.current.title }));
-    if (cue !== null) {
+    if (cue !== null && state.cuts === draft) {
       const selected = state.cuts.flat().find(quote => quote.cue_id === cue);
       if (selected) {
         state.previewQuote = selected;
@@ -557,8 +578,6 @@ function updateActions() {
 
 function changeSelection() {
   state.revision++;
-  const count = state.cuts.length;
-  $("movie-meta").textContent = count ? count + (count === 1 ? " cut" : " cuts") : "Add quotes in Search or browse captions in Sources.";
   showSourceFrame();
   if (!state.rendering) message("render-status", "");
   $("download").hidden = true;
@@ -1156,6 +1175,14 @@ tabs.forEach((tab, index) => {
   });
 });
 $("edit-quotes").addEventListener("click", openQuoteEditor);
+$("clear-quotes").addEventListener("click", () => {
+  state.cuts = [];
+  updateCuts();
+  message("quote-list-message", "Quote list cleared.");
+});
+$("source-search").addEventListener("input", renderLibrary);
+$("source-sort").addEventListener("change", renderLibrary);
+$("source-order").addEventListener("change", renderLibrary);
 $("join-cuts").addEventListener("click", () => {
   state.cuts = [state.cuts.flat()];
   updateCuts();

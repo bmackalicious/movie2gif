@@ -42,7 +42,10 @@
     <section class="sidebar quote-list-panel" aria-labelledby="quote-list-title">
       <div class="panel-heading">
         <div><h2 id="quote-list-title">Quote list</h2><p id="quote-list-count">No quotes added</p></div>
-        <button type="button" class="button primary" id="edit-quotes" disabled>Edit quotes</button>
+        <div class="quote-list-actions">
+          <button type="button" class="button ghost" id="clear-quotes" disabled>Clear list</button>
+          <button type="button" class="button primary" id="edit-quotes" disabled>Edit quotes</button>
+        </div>
       </div>
       <p id="quote-list-message" class="sr-only" role="status"></p>
       <ol id="quote-list" class="cut-list"></ol>
@@ -51,9 +54,6 @@
 
     <section class="edit-workspace" id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" hidden>
     <section class="editor" aria-label="Clip editor">
-      <div class="editor-heading">
-        <div><h1>Edit clip</h1><p id="movie-meta" class="subline">Add quotes in Search or browse captions in Sources.</p></div>
-      </div>
       <div class="viewer" id="viewer">
         <div id="viewer-placeholder" class="viewer-placeholder">
           <div class="play-marker" aria-hidden="true"></div>
@@ -65,7 +65,7 @@
       </div>
       <section class="caption-panel" aria-labelledby="sequence-title">
         <div class="caption-heading">
-          <h2 id="sequence-title">Quotes and reference frames</h2>
+          <div><h2 id="sequence-title">Quotes and reference frames</h2><p id="cut-count" aria-live="polite">0 cuts</p></div>
           <button type="button" class="button ghost" id="join-cuts" hidden>Group all cuts</button>
         </div>
         <ol class="cut-list edit-cuts" id="edit-cut-list"></ol>
@@ -187,7 +187,27 @@
     </section>
     <section class="sources-workspace" id="panel-sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
       <section class="sidebar" aria-labelledby="sources-title">
-        <div class="panel-heading"><div><h2 id="sources-title">Source files</h2><p id="sources-count"></p></div></div>
+        <div class="panel-heading"><div><h2 id="sources-title">Source files</h2><p id="sources-count" role="status"></p></div></div>
+        <div class="source-controls" role="group" aria-label="Filter and sort source files">
+          <label class="source-search" for="source-search">Search sources
+            <input type="search" id="source-search" placeholder="Title, path, or track" autocomplete="off" aria-controls="videos">
+          </label>
+          <label for="source-sort">Sort by
+            <select id="source-sort" aria-controls="videos">
+              <option value="title">Title</option>
+              <option value="path">File path</option>
+              <option value="caption_count">Caption count</option>
+              <option value="duration">Duration</option>
+              <option value="size">File size</option>
+            </select>
+          </label>
+          <label for="source-order">Order
+            <select id="source-order" aria-controls="videos">
+              <option value="asc">Ascending</option>
+              <option value="desc">Descending</option>
+            </select>
+          </label>
+        </div>
         <div id="videos" class="source-list"></div>
       </section>
       <details id="index-queue" class="sidebar index-queue" hidden>
