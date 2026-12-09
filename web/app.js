@@ -15,6 +15,8 @@ const state = {
   indexingVersion: "0", indexingPoll: null, indexingRequest: 0, queueAttention: "",
   searchQuery: "", similarSearch: false,
   cuts: [], editMode: "timeline", tab: "search",
+  historyCursor: null, historyRequest: 0, sourceRequest: 0, relink: null,
+  renderStatus: "render-status",
 };
 const releaseDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
@@ -478,8 +480,10 @@ function updateActions() {
   const locked = (state.editMode === "quotes" ? !state.cuts.length : !state.selected.size) || state.rendering;
   $("preview").disabled = locked;
   $("export").disabled = locked;
-  $("cancel-render").hidden = !state.renderJob;
+  $("cancel-render").hidden = !state.renderJob || state.renderStatus !== "render-status";
   $("cancel-render").disabled = state.cancelling;
+  $("history-cancel").hidden = !state.renderJob || state.renderStatus !== "history-status";
+  $("history-cancel").disabled = state.cancelling;
   $("clear-selection").disabled = !state.selected.size;
   const hasMultiple = state.selected.size >= 2;
   fields["continuous-mode"].disabled = !hasMultiple;
@@ -531,18 +535,43 @@ function confirmLongClip(milliseconds, preview) {
 
 async function cancelRender() {
   const job = state.renderJob;
+  const status = state.renderStatus;
   if (!job || state.cancelling) return;
   state.cancelling = true;
   updateActions();
-  message("render-status", "Cancelling clip…");
+  message(status, "Cancelling clip…");
   try {
     await api("/api/jobs/" + job + "/cancel", {});
   } catch (error) {
     if (state.renderJob !== job) return;
     state.cancelling = false;
     updateActions();
-    message("render-status", error.message, true);
+    message(status, error.message, true);
   }
+}
+
+async function waitForRender(route, body, preview, current = () => true) {
+  let request = await api(route, body);
+  while (request.confirm_duration_ms) {
+    if (!await confirmLongClip(request.confirm_duration_ms, preview) || !current()) {
+      message(state.renderStatus, "");
+      return null;
+    }
+    body.confirmed_duration_ms = request.confirm_duration_ms;
+    request = await api(route, body);
+  }
+  state.renderJob = request.job;
+  updateActions();
+  return waitForJob(request.job, (text, percent) => {
+    message(state.renderStatus, Number.isFinite(percent) && percent < 100 ? text + " " + percent + "%" : text);
+  });
+}
+
+function finishRender() {
+  state.rendering = false;
+  state.renderJob = null;
+  state.cancelling = false;
+  updateActions();
 }
 
 async function renderClip(preview) {
@@ -563,6 +592,7 @@ async function renderClip(preview) {
   }
   const revision = state.revision;
   state.rendering = true;
+  state.renderStatus = "render-status";
   updateActions();
   message("render-status", "Preparing clip…");
   try {
@@ -577,19 +607,8 @@ async function renderClip(preview) {
       format: format(), profile, limit_kb: profile === "mms" ? Number(fields.limit.value) : null,
       gif_settings: !preview && gif ? readGifSettings() : null, preview,
     };
-    let request = await api("/api/render", body);
-    while (request.confirm_duration_ms) {
-      if (!await confirmLongClip(request.confirm_duration_ms, preview) || revision !== state.revision) {
-        message("render-status", "");
-        return;
-      }
-      body.confirmed_duration_ms = request.confirm_duration_ms;
-      request = await api("/api/render", body);
-    }
     $("download").hidden = true;
-    state.renderJob = request.job;
-    updateActions();
-    const result = await waitForJob(request.job, (text) => message("render-status", text));
+    const result = await waitForRender("/api/render", body, preview, () => revision === state.revision);
     if (!result) return;
     const duration = result.seconds.toFixed(2).replace(/\.?0+$/, "") + " s";
     const cuts = result.segments > 1 ? " · " + result.segments + " segments" : "";
@@ -618,15 +637,138 @@ async function renderClip(preview) {
       download.download = result.filename;
       download.textContent = "Download " + result.format.toUpperCase();
       download.hidden = false;
+      if (state.tab === "history") loadHistory();
     }
   } catch (error) {
     message("render-status", error.message, true);
   } finally {
-    state.rendering = false;
-    state.renderJob = null;
-    state.cancelling = false;
-    updateActions();
+    finishRender();
   }
+}
+
+function historyCard(entry) {
+  const card = create("article", "history-card");
+  if (entry.thumbnail) {
+    const preview = create("img");
+    preview.alt = "Preview of " + entry.title;
+    preview.loading = "lazy";
+    preview.src = entry.thumbnail;
+    card.append(preview);
+  }
+  const body = create("div", "history-body");
+  const date = releaseDate.format(new Date(entry.rendered));
+  const metadata = `${entry.format.toUpperCase()} · ${Number(entry.seconds.toFixed(2))} s · ${date}`;
+  body.append(create("strong", "", entry.title), create("small", "", metadata));
+  if (entry.caption) body.append(create("p", "", entry.caption));
+  if (!entry.download) body.append(create("small", "", "Render again to restore the file."));
+  const actions = create("div", "history-actions");
+  if (entry.download) {
+    const link = create("a", "button secondary", "Download " + entry.format.toUpperCase());
+    link.href = entry.download;
+    link.download = entry.filename;
+    actions.append(link);
+  }
+  const favorite = cutButton("Favorite", async () => {
+    favorite.disabled = true;
+    try {
+      await api(`/api/history/${entry.id}/favorite`, { favorite: !entry.favorite });
+      await loadHistory();
+    } catch (error) {
+      message("history-status", error.message, true);
+    } finally {
+      favorite.disabled = false;
+    }
+  });
+  favorite.setAttribute("aria-pressed", String(Boolean(entry.favorite)));
+  actions.append(favorite, cutButton("Render again", () => renderHistory(entry)),
+    cutButton("Source videos", () => openHistorySources(entry)));
+  body.append(actions);
+  card.append(body);
+  return card;
+}
+
+async function loadHistory(older = false) {
+  const token = ++state.historyRequest;
+  const params = new URLSearchParams();
+  if ($("history-favorites").checked) params.set("favorites", "1");
+  if (older && state.historyCursor) params.set("before", state.historyCursor);
+  const list = $("history-entries");
+  $("history-older").disabled = true;
+  try {
+    const page = await api("/api/history?" + params);
+    if (token !== state.historyRequest) return;
+    if (!older) list.replaceChildren();
+    list.append(...page.entries.map(historyCard));
+    if (!page.entries.length && !older) {
+      list.append(create("p", "empty-text", $("history-favorites").checked ? "No favorites yet." : "No exports yet."));
+    }
+    state.historyCursor = page.next;
+    $("history-older").hidden = !page.next;
+  } catch (error) {
+    if (token === state.historyRequest) message("history-status", error.message, true);
+  } finally {
+    if (token === state.historyRequest) $("history-older").disabled = false;
+  }
+}
+
+async function renderHistory(entry) {
+  if (state.rendering) {
+    message("history-status", "Wait for the current render to finish.");
+    return;
+  }
+  state.rendering = true;
+  state.renderStatus = "history-status";
+  updateActions();
+  message("history-status", "Preparing saved clip…");
+  try {
+    const result = await waitForRender(`/api/history/${entry.id}/render`, {}, false);
+    if (result) {
+      message("history-status", "Rendered " + entry.title + ".");
+      await loadHistory();
+    }
+  } catch (error) {
+    message("history-status", error.message, true);
+  } finally {
+    finishRender();
+  }
+}
+
+async function openHistorySources(entry) {
+  const dialog = $("history-source-dialog");
+  const token = ++state.sourceRequest;
+  const list = $("history-sources");
+  list.replaceChildren();
+  if (!dialog.open) dialog.showModal();
+  message("history-source-status", "Checking source videos…");
+  try {
+    const { sources } = await api(`/api/history/${entry.id}`);
+    if (token !== state.sourceRequest || !dialog.open) return;
+    message("history-source-status", "");
+    for (const source of sources) {
+      const row = create("div", "history-source");
+      const status = { ready: "Ready to render", changed: "File changed", unavailable: "File unavailable" }[source.status];
+      row.append(create("strong", "", source.title), create("small", "", source.path), create("small", "", status),
+        cutButton("Relink video", () => openImport({ entry, source })));
+      list.append(row);
+    }
+  } catch (error) {
+    if (token === state.sourceRequest) message("history-source-status", error.message, true);
+  }
+}
+
+function openImport(relink = null) {
+  state.relink = relink;
+  fields.path.value = "";
+  $("import-title").textContent = relink ? "Relink source video" : "Add a video";
+  $("folder-actions").hidden = Boolean(relink);
+  $("probe").hidden = Boolean(relink);
+  $("use-sample").hidden = Boolean(relink) || !state.sample;
+  $("index-video").textContent = relink ? "Verify and relink" : "Index captions";
+  $("import-progress").setAttribute("aria-label", relink ? "Source verification progress" : "Caption indexing progress");
+  resetFile();
+  $("import-dialog").showModal();
+  $("browse-folder").focus();
+  browseFolder(state.browseFolder);
 }
 
 async function browseFolder(folder) {
@@ -659,7 +801,10 @@ async function browseFolder(folder) {
         button.setAttribute("aria-pressed", String(entry.path === fields.path.value));
         button.addEventListener("click", () => {
           fields.path.value = entry.path;
-          checkFile();
+          if (state.relink) {
+            resetFile();
+            message("import-status", entry.name);
+          } else checkFile();
         });
       }
       entries.append(button);
@@ -804,7 +949,7 @@ function resetFile() {
   state.fileRequest++;
   state.pendingFile = null;
   $("track-fields").hidden = true;
-  $("index-video").disabled = true;
+  $("index-video").disabled = !(state.relink && fields.path.value.trim());
   for (const button of $("browse-files").querySelectorAll("button[data-path]")) {
     button.setAttribute("aria-pressed", String(button.dataset.path === fields.path.value));
   }
@@ -845,17 +990,21 @@ async function checkFile() {
 
 async function indexVideo(event) {
   event.preventDefault();
-  if (!state.pendingFile || state.importing) return;
+  const relink = state.relink;
+  if (state.importing || (relink ? !fields.path.reportValidity() : !state.pendingFile)) return;
   state.importing = true;
   const controls = [fields.path, fields.track, $("video-browser"), $("probe"), $("index-video"), $("use-sample"), $("close-dialog")];
   for (const control of controls) control.disabled = true;
   const bar = $("import-progress");
   bar.removeAttribute("value");
   bar.hidden = false;
-  message("import-status", "Preparing to index captions…");
+  message("import-status", relink ? "Verifying the replacement video…" : "Preparing to index captions…");
   try {
-    const body = { path: state.pendingFile.path, track: Number(fields.track.value) };
-    const { job } = await api("/api/import", body);
+    const { job } = relink
+      ? await api(`/api/history/${relink.entry.id}/relink`, {
+        path: fields.path.value, source: relink.source.index, original: relink.source.path,
+      })
+      : await api("/api/import", { path: state.pendingFile.path, track: Number(fields.track.value) });
     const result = await waitForJob(job, (text, percent) => {
       if (Number.isFinite(percent)) {
         bar.value = percent;
@@ -865,10 +1014,15 @@ async function indexVideo(event) {
       }
       if ($("import-status").textContent !== text) message("import-status", text);
     });
-    await loadLibrary();
-    await openVideo(result.video_id, null, true);
     $("import-dialog").close();
-    await searchLibrary();
+    if (relink) {
+      await openHistorySources(relink.entry);
+      message("history-source-status", "Relinked to " + result.name + ".");
+    } else {
+      await loadLibrary();
+      await openVideo(result.video_id, null, true);
+      await searchLibrary();
+    }
   } catch (error) {
     message("import-status", error.message, true);
   } finally {
@@ -882,6 +1036,7 @@ let delay;
 function goToTab(name) {
   if (name === "edit" && state.cuts.length && state.editMode !== "quotes") openQuoteEditor();
   else selectTab(name);
+  if (name === "history") loadHistory();
 }
 
 const tabs = [...document.querySelectorAll(".workspace-tabs [role=tab]")];
@@ -897,6 +1052,10 @@ tabs.forEach((tab, index) => {
   });
 });
 $("edit-quotes").addEventListener("click", openQuoteEditor);
+$("history-favorites").addEventListener("change", () => loadHistory());
+$("history-older").addEventListener("click", () => loadHistory(true));
+$("history-cancel").addEventListener("click", cancelRender);
+$("history-source-close").addEventListener("click", () => $("history-source-dialog").close());
 fields.search.addEventListener("input", () => {
   state.searchRequest++;
   clearTimeout(delay);
@@ -938,13 +1097,7 @@ $("reset-export-profile").addEventListener("click", () => {
 $("preview").addEventListener("click", () => renderClip(true));
 $("export").addEventListener("click", () => renderClip(false));
 $("cancel-render").addEventListener("click", cancelRender);
-$("add-video").addEventListener("click", () => {
-  fields.path.value = "";
-  resetFile();
-  $("import-dialog").showModal();
-  $("browse-folder").focus();
-  browseFolder(state.browseFolder);
-});
+$("add-video").addEventListener("click", () => openImport());
 $("close-dialog").addEventListener("click", () => $("import-dialog").close());
 $("import-dialog").addEventListener("close", () => { state.browseRequest++; });
 $("browse-up").addEventListener("click", () => browseFolder($("browse-up").dataset.path));
@@ -962,7 +1115,7 @@ $("import-dialog").addEventListener("cancel", (event) => { if (state.importing) 
 $("use-sample").addEventListener("click", () => { fields.path.value = state.sample; checkFile(); });
 fields.path.addEventListener("input", resetFile);
 fields.path.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !state.pendingFile) {
+  if (event.key === "Enter" && !state.pendingFile && !state.relink) {
     event.preventDefault();
     checkFile();
   }

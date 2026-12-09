@@ -1,0 +1,210 @@
+"""Saved export recipes, source verification, and retained media files."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from threading import Lock
+from time import time_ns
+
+import media
+
+
+HISTORY_MIGRATION = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS export_history (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, format TEXT NOT NULL,
+    caption TEXT NOT NULL, rendered INTEGER NOT NULL, seconds REAL NOT NULL,
+    favorite INTEGER NOT NULL DEFAULT 0, filename TEXT, thumbnail TEXT, recipe TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS export_history_recent ON export_history (format, rendered DESC);
+CREATE TABLE IF NOT EXISTS export_source_hashes (
+    path TEXT NOT NULL, stamp TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (path, stamp)
+);
+PRAGMA user_version = 4;
+COMMIT;
+"""
+
+RECENT_PER_FORMAT = 10
+PAGE_SIZE = 25
+
+
+def stat_stamp(stat):
+    return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_dev, stat.st_ino]
+
+
+def source_versions(recipe):
+    return list({part["path"]: part for part in recipe["parts"]}.values())
+
+
+class ExportHistory:
+    def __init__(self, library, exports, previews):
+        self.library = library
+        self.exports = exports
+        self.previews = previews
+        self.lock = Lock()
+        for extension in ("gif", "mp4"):
+            self.prune(extension)
+
+    def sign_source(self, path, progress, cancel, *, fresh=False):
+        media.check_cancelled(cancel)
+        stamp = stat_stamp(path.stat())
+        encoded = json.dumps(stamp)
+        if not fresh:
+            with self.library.connection() as db:
+                row = db.execute("SELECT sha256 FROM export_source_hashes WHERE path=? AND stamp=?",
+                                 (str(path), encoded)).fetchone()
+            if row:
+                return stamp, row["sha256"]
+
+        digest = sha256()
+        total = 0
+        last_percent = -1
+        with path.open("rb") as source:
+            # Windows reports different change times for path and handle stats after a rename.
+            opened = stat_stamp(os.fstat(source.fileno()))
+            if stamp[:2] + stamp[3:] != opened[:2] + opened[3:]:
+                raise media.MediaError("The source video changed during verification.")
+            while chunk := source.read(8 * 1024 * 1024):
+                media.check_cancelled(cancel)
+                digest.update(chunk)
+                total += len(chunk)
+                percent = min(99, total * 100 // max(1, stamp[0]))
+                if percent > last_percent:
+                    progress(f"Verifying {path.name} for History…", percent)
+                    last_percent = percent
+            if opened != stat_stamp(os.fstat(source.fileno())):
+                raise media.MediaError("The source video changed during verification.")
+        if stamp != stat_stamp(path.stat()):
+            raise media.MediaError("The source video changed during verification.")
+        hashed = digest.hexdigest()
+        with self.library.connection() as db:
+            db.execute("""
+                INSERT INTO export_source_hashes VALUES (?,?,?)
+                ON CONFLICT(path,stamp) DO UPDATE SET sha256=excluded.sha256
+            """, (str(path), encoded, hashed))
+        return stamp, hashed
+
+    def sign_recipe(self, recipe, progress, cancel):
+        signatures = {}
+        for part in source_versions(recipe):
+            path = media.source_path(part["path"])
+            stamp, digest = self.sign_source(path, progress, cancel)
+            if stamp[:2] != [part["size"], part["modified"]] or (part.get("sha256") and digest != part["sha256"]):
+                raise media.MediaError(f"{part['title']} changed. Relink the original video from History.")
+            signatures[part["path"]] = {"stamp": stamp, "sha256": digest}
+        return recipe | {"parts": [part | signatures[part["path"]] for part in recipe["parts"]]}
+
+    def save(self, entry_id, recipe, filename, seconds, thumbnail):
+        extension = recipe["options"]["format"]
+        excerpt = next((cue["text"] for part in recipe["parts"] for cue in part["captions"] if cue["text"].strip()), "")
+        with self.lock:
+            with self.library.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                previous = db.execute("SELECT filename,thumbnail FROM export_history WHERE id=?", (entry_id,)).fetchone()
+                db.execute("""
+                    INSERT INTO export_history(id,title,format,caption,rendered,seconds,filename,thumbnail,recipe)
+                    VALUES (?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET rendered=excluded.rendered, seconds=excluded.seconds,
+                        filename=excluded.filename, thumbnail=coalesce(excluded.thumbnail,export_history.thumbnail)
+                """, (entry_id, recipe["title"], extension, " ".join(excerpt.split())[:145], time_ns(), seconds,
+                      filename, thumbnail, json.dumps(recipe, ensure_ascii=False)))
+            if previous and previous["filename"] and previous["filename"] != filename:
+                self.remove_file(self.exports / previous["filename"])
+            if previous and thumbnail and previous["thumbnail"] and previous["thumbnail"] != thumbnail:
+                self.remove_file(self.previews / previous["thumbnail"])
+            self.prune(extension)
+
+    @staticmethod
+    def remove_file(path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
+
+    def prune(self, extension):
+        with self.library.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            expired = db.execute("""
+                SELECT id,filename FROM export_history
+                WHERE format=? AND NOT favorite AND filename IS NOT NULL AND id NOT IN (
+                    SELECT id FROM export_history WHERE format=? ORDER BY rendered DESC, rowid DESC LIMIT ?
+                )
+            """, (extension, extension, RECENT_PER_FORMAT)).fetchall()
+            db.executemany("UPDATE export_history SET filename=NULL WHERE id=?",
+                           [(row["id"],) for row in expired if self.remove_file(self.exports / row["filename"])])
+
+    def listing(self, before=None, favorites=False):
+        with self.library.connection() as db:
+            rows = db.execute("""
+                SELECT rowid,id,title,format,caption,rendered,seconds,favorite,filename,thumbnail FROM export_history
+                WHERE (? IS NULL OR rowid < ?) AND (NOT ? OR favorite) ORDER BY rowid DESC LIMIT ?
+            """, (before, before, favorites, PAGE_SIZE + 1)).fetchall()
+        entries = []
+        for row in rows[:PAGE_SIZE]:
+            item = {key: row[key] for key in ("id", "title", "format", "caption", "seconds", "favorite")}
+            item["rendered"] = row["rendered"] // 1_000_000
+            filename, thumbnail = row["filename"], row["thumbnail"]
+            item["download"] = f"/files/export/{filename}" if filename and (self.exports / filename).is_file() else None
+            item["filename"] = filename
+            item["thumbnail"] = f"/files/preview/{thumbnail}" if thumbnail and (self.previews / thumbnail).is_file() else None
+            entries.append(item)
+        return {"entries": entries, "next": rows[PAGE_SIZE - 1]["rowid"] if len(rows) > PAGE_SIZE else None}
+
+    def recipe(self, entry_id):
+        with self.library.connection() as db:
+            row = db.execute("SELECT recipe FROM export_history WHERE id=?", (entry_id,)).fetchone()
+        if row is None:
+            raise media.MediaError("This export is no longer in History.")
+        recipe = json.loads(row["recipe"])
+        if recipe["version"] != 1:
+            raise media.MediaError("This saved export needs a newer version of Movie to GIF.")
+        return recipe
+
+    def favorite(self, entry_id, favorite):
+        with self.lock:
+            with self.library.connection() as db:
+                row = db.execute("UPDATE export_history SET favorite=? WHERE id=? RETURNING format",
+                                 (favorite, entry_id)).fetchone()
+            if row is None:
+                raise media.MediaError("This export is no longer in History.")
+            if not favorite:
+                self.prune(row["format"])
+
+    def sources(self, entry_id):
+        sources = []
+        for index, part in enumerate(source_versions(self.recipe(entry_id))):
+            status = "ready"
+            try:
+                path = media.source_path(part["path"])
+                if stat_stamp(path.stat()) != part["stamp"]:
+                    status = "changed"
+            except (OSError, media.MediaError):
+                status = "unavailable"
+            sources.append({"index": index, "title": part["title"], "path": part["path"], "status": status})
+        return sources
+
+    def relink(self, entry_id, source_index, path, progress, cancel, original_path):
+        original = source_versions(self.recipe(entry_id))
+        if not 0 <= source_index < len(original):
+            raise media.MediaError("Choose one of the source videos in this export.")
+        expected = original[source_index]
+        if expected["path"] != original_path:
+            raise media.MediaError("The source was already relinked. Refresh History and try again.")
+        if path.stat().st_size != expected["size"]:
+            raise media.MediaError("This file does not match the original video.")
+        stamp, digest = self.sign_source(path, progress, cancel, fresh=True)
+        if digest != expected["sha256"]:
+            raise media.MediaError("This file does not match the original video.")
+        previous_path = expected["path"]
+        with self.lock, self.library.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            recipe = json.loads(db.execute("SELECT recipe FROM export_history WHERE id=?", (entry_id,)).fetchone()["recipe"])
+            if not any(part["path"] == previous_path and part["sha256"] == expected["sha256"] for part in recipe["parts"]):
+                raise media.MediaError("The source was relinked while this file was checked. Refresh History and try again.")
+            for part in recipe["parts"]:
+                if part["path"] == previous_path and part["sha256"] == expected["sha256"]:
+                    part.update(path=str(path), stamp=stamp, size=stamp[0], modified=stamp[1])
+            db.execute("UPDATE export_history SET recipe=? WHERE id=?", (json.dumps(recipe, ensure_ascii=False), entry_id))
+        return {"entry_id": entry_id, "name": Path(path).name}

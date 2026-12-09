@@ -3,6 +3,7 @@
 !Dockerfile
 !CHANGELOG.md
 !LICENSE
+!history.py
 !indexing.py
 !media.py
 !movie2gif.py

@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
 
+from history import ExportHistory, HISTORY_MIGRATION, stat_stamp
 from indexing import IndexQueue, QUEUE_MIGRATION
 import media
 
@@ -147,7 +148,8 @@ class Library:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            for migration in (SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION, QUEUE_MIGRATION)[version:]:
+            migrations = SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION, QUEUE_MIGRATION, HISTORY_MIGRATION
+            for migration in migrations[version:]:
                 db.executescript(migration)
 
     @contextmanager
@@ -327,7 +329,7 @@ class Jobs:
                 return claim()
         return None
 
-    def start(self, key, target, *, discard=None):
+    def start(self, key, target, *, discard=None, complete=None):
         with self.lock:
             for job_id, job in list(self.items.items()):
                 if monotonic() - job["updated"] > 3600 and job["state"] in {"done", "error", "cancelled"}:
@@ -337,7 +339,7 @@ class Jobs:
             job_id = uuid4().hex
             self.items[job_id] = {"state": "queued", "message": "Queued…", "key": key, "updated": monotonic(),
                                   "cancel": Event() if discard else None}
-        self.pool.submit(self.run, job_id, target, discard)
+        self.pool.submit(self.run, job_id, target, discard, complete)
         return job_id
 
     def cancel_render(self, job_id):
@@ -353,7 +355,7 @@ class Jobs:
                 job.update(state="cancelling", message="Cancelling clip…", updated=monotonic())
             return {"state": job["state"]}
 
-    def run(self, job_id, target, discard):
+    def run(self, job_id, target, discard, complete):
         with self.lock:
             job = self.items.get(job_id)
             if not job or job["state"] == "cancelled":
@@ -382,6 +384,18 @@ class Jobs:
 
         with self.lock:
             if cancel is None or not cancel.is_set():
+                if outcome["state"] == "done" and complete:
+                    try:
+                        complete(job_id, result)
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
+                        if discard:
+                            try:
+                                discard(result)
+                            except OSError:
+                                traceback.print_exc()
+                        outcome = {"state": "error", "message": "Could not save this export in History. See the app terminal for details."}
                 job.update(outcome, updated=monotonic())
                 return
         outcome = {"state": "cancelled", "message": "Clip cancelled."}
@@ -401,6 +415,8 @@ class Jobs:
 
 def assert_same_file(path, info):
     stat = path.stat()
+    if "stamp" in info and stat_stamp(stat) != info["stamp"]:
+        raise media.MediaError(f"{info['title']} changed. Relink the original video from History.")
     if (stat.st_size, stat.st_mtime_ns) != (info["size"], info["modified"]):
         raise media.MediaError("The source video changed. Add it again to update its captions.")
 
@@ -415,6 +431,7 @@ class MovieApp:
         self.frame_slots = BoundedSemaphore(2)
         for path in (self.previews, self.scratch, self.exports):
             path.mkdir(parents=True, exist_ok=True)
+        self.history = ExportHistory(self.library, self.exports, self.previews)
         self.indexing = IndexQueue(self.library, self.index_video, self.jobs.between_renders)
 
     def videos(self):
@@ -568,14 +585,19 @@ class MovieApp:
             "captions": captions, "ranges": ranges,
         }
 
-    def start_render(self, recipe, confirmed=None):
+    def start_render(self, recipe, confirmed=None, history_id=None):
         options = recipe["options"]
         preview, extension = options["preview"], options["format"]
         original_parts = recipe["parts"]
         paths = {}
         for part in original_parts:
             if part["path"] not in paths:
-                paths[part["path"]] = media.source_path(part["path"])
+                try:
+                    paths[part["path"]] = media.source_path(part["path"])
+                except media.MediaError as error:
+                    if history_id:
+                        raise media.MediaError(f"{part['title']} is unavailable. Relink the original video from History.") from error
+                    raise
             assert_same_file(paths[part["path"]], part)
         duration_ms = sum(end - start for part in original_parts for start, end in part["ranges"])
         if duration_ms > LONG_CLIP_MS and confirmed != duration_ms:
@@ -585,25 +607,60 @@ class MovieApp:
         folder = self.previews if preview else self.exports
 
         def render(job_id, progress, cancel):
-            parts = [part | {"path": paths[part["path"]]} for part in original_parts]
+            signed = recipe if preview else self.history.sign_recipe(recipe, progress, cancel)
+            parts = [part | {"path": paths[part["path"]]} for part in signed["parts"]]
             for part in parts:
                 assert_same_file(part["path"], part)
             stem = re.sub(r"[^\w-]+", "-", recipe["title"], flags=re.ASCII).strip("-")[:50] or "clip"
             name = f"{stem}-{job_id[:12]}.{extension}"
-            data = media.render_sequence(parts, recipe["style"], options, folder / name, progress, cancel=cancel)
-            for part in parts:
-                try:
+            output = folder / name
+            thumbnail = None if preview else f"history-{job_id}.jpg"
+            try:
+                data = media.render_sequence(parts, recipe["style"], options, output, progress, cancel=cancel)
+                for part in parts:
                     assert_same_file(part["path"], part)
-                except (media.MediaError, OSError):
-                    (folder / name).unlink(missing_ok=True)
-                    raise
-            return data | {"url": f"/files/{group}/{name}", "filename": name, "format": extension}
+                if thumbnail:
+                    try:
+                        progress("Saving a preview for History…")
+                        media.still_frame(output, 0, round(data["seconds"] * 500), self.previews / thumbnail, cancel=cancel)
+                    except (media.MediaError, OSError):
+                        (self.previews / thumbnail).unlink(missing_ok=True)
+                        thumbnail = None
+            except Exception:
+                output.unlink(missing_ok=True)
+                if thumbnail:
+                    (self.previews / thumbnail).unlink(missing_ok=True)
+                raise
+            return data | {"url": f"/files/{group}/{name}", "filename": name, "format": extension,
+                           "thumbnail": thumbnail, "saved_recipe": signed if not preview else None}
 
         def discard(result):
             (folder / result["filename"]).unlink(missing_ok=True)
+            if result.get("thumbnail"):
+                (self.previews / result["thumbnail"]).unlink(missing_ok=True)
 
-        key = ("render", json.dumps(recipe, ensure_ascii=False, sort_keys=True))
-        return {"job": self.jobs.start(key, render, discard=discard)}
+        def complete(job_id, result):
+            if not preview:
+                entry_id = history_id or job_id
+                self.history.save(entry_id, result["saved_recipe"], result["filename"], result["seconds"], result["thumbnail"])
+                result["history_id"] = entry_id
+            result.pop("saved_recipe")
+            result.pop("thumbnail")
+
+        key = ("render", history_id, json.dumps(recipe, ensure_ascii=False, sort_keys=True))
+        return {"job": self.jobs.start(key, render, discard=discard, complete=complete)}
+
+    def begin_relink(self, entry_id, body):
+        source_index, original = body.get("source"), body.get("original")
+        if type(source_index) is not int or not isinstance(original, str):
+            raise media.MediaError("Choose which source video to relink.")
+        path = media.source_path(body.get("path"))
+
+        def relink(job_id, progress, cancel):
+            progress("Verifying the replacement video…")
+            return self.history.relink(entry_id, source_index, path, progress, cancel, original)
+
+        return {"job": self.jobs.start(("relink", entry_id, source_index, original, str(path)), relink)}
 
 
 class LocalHandler(BaseHTTPRequestHandler):
@@ -704,6 +761,11 @@ class LocalHandler(BaseHTTPRequestHandler):
             self.json_response(self.app.videos())
         elif path == "/api/indexing":
             self.json_response(self.app.indexing.status())
+        elif path == "/api/history":
+            before = int(args["before"][0]) if "before" in args else None
+            self.json_response(self.app.history.listing(before, args.get("favorites") == ["1"]))
+        elif match := re.fullmatch(r"/api/history/([0-9a-f]{32})", path):
+            self.json_response({"sources": self.app.history.sources(match[1])})
         elif path == "/api/search":
             query = args.get("q", [""])[0]
             search = self.app.library.similar_search if args.get("similar") == ["1"] else self.app.library.search
@@ -756,6 +818,19 @@ class LocalHandler(BaseHTTPRequestHandler):
             elif self.path == "/api/render":
                 result = self.app.begin_render(body)
                 self.json_response(result, HTTPStatus.ACCEPTED if "job" in result else HTTPStatus.OK)
+            elif match := re.fullmatch(r"/api/history/([0-9a-f]{32})/(favorite|render|relink)", self.path):
+                entry_id, action = match.groups()
+                if action == "favorite":
+                    if type(body.get("favorite")) is not bool:
+                        raise media.MediaError("Choose whether this export is a favorite.")
+                    self.app.history.favorite(entry_id, body["favorite"])
+                    self.json_response({})
+                elif action == "relink":
+                    self.json_response(self.app.begin_relink(entry_id, body), HTTPStatus.ACCEPTED)
+                else:
+                    recipe = self.app.history.recipe(entry_id)
+                    result = self.app.start_render(recipe, body.get("confirmed_duration_ms"), entry_id)
+                    self.json_response(result, HTTPStatus.ACCEPTED if "job" in result else HTTPStatus.OK)
             elif match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})/cancel", self.path):
                 result = self.app.jobs.cancel_render(match[1])
                 self.json_response(result or {"error": "This render is unavailable."},

@@ -20,6 +20,7 @@
   <nav class="workspace-tabs" role="tablist" aria-label="Movie to GIF workspace">
     <button type="button" class="button ghost" role="tab" id="tab-search" aria-controls="panel-search" aria-selected="true">Search</button>
     <button type="button" class="button ghost" role="tab" id="tab-edit" aria-controls="panel-edit" aria-selected="false" tabindex="-1">Edit</button>
+    <button type="button" class="button ghost" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1">History</button>
   </nav>
 
   <main class="workspace">
@@ -185,6 +186,16 @@
       </div>
     </aside>
     </section>
+    <section class="sidebar export-history" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <div class="panel-heading">
+        <h2>Export history</h2>
+        <label class="check-row"><input type="checkbox" id="history-favorites"> Favorites only</label>
+      </div>
+      <p id="history-status" class="status" role="status"></p>
+      <button type="button" class="button secondary" id="history-cancel" hidden>Cancel render</button>
+      <div id="history-entries" class="history-grid" aria-live="polite"></div>
+      <button type="button" class="button secondary" id="history-older" hidden>Load older exports</button>
+    </section>
   </main>
 
   <dialog id="long-clip-dialog" aria-labelledby="long-clip-title" aria-describedby="long-clip-message">
@@ -194,6 +205,14 @@
       <button class="button secondary" value="back" autofocus>Go back</button>
       <button class="button primary" value="continue" id="confirm-render">Continue</button>
     </form>
+  </dialog>
+  <dialog id="history-source-dialog" aria-labelledby="history-source-title">
+    <div class="dialog-heading">
+      <h2 id="history-source-title">Source videos</h2>
+      <button type="button" class="button ghost" id="history-source-close" aria-label="Close source videos">✕</button>
+    </div>
+    <p id="history-source-status" class="status" role="status"></p>
+    <div id="history-sources"></div>
   </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <form id="import-form">
@@ -215,7 +234,7 @@
         </div>
         <div id="browse-files" class="browse-files" role="group" aria-label="Folders and videos" aria-busy="false"></div>
         <p id="browse-status" class="status" role="status"></p>
-        <div class="folder-actions">
+        <div class="folder-actions" id="folder-actions">
           <label class="check-row"><input type="checkbox" id="index-subfolders" checked> Include subfolders</label>
           <button class="button secondary" type="button" id="index-folder" disabled>Index this folder</button>
         </div>
