@@ -50,3 +50,18 @@ class LibrarySearchTests(unittest.TestCase):
         with self.assertRaisesRegex(media.MediaError, "re-indexed"):
             library.selection(video_id, [hit["id"]], revision=old["revision"])
         self.assertEqual(len(library.search("me too")), 1)
+
+    def test_similar_search_is_explicit_and_stays_within_each_caption(self):
+        library = Library(self.folder)
+        library.index_video(self.info, {}, [self.cues, [
+            {"start": 4000, "end": 5000, "text": "A modern classic."},
+        ]])
+
+        self.assertEqual(library.search("taek cover"), [])
+        hit, = library.similar_search("taek cover")
+        self.assertEqual(hit["text"], "Take cover!")
+        hit, = library.similar_search("modem classic")
+        self.assertEqual(hit["text"], "A modern classic.")
+        self.assertEqual(library.similar_search("cover mee"), [])
+        library.index_video(self.info | {"modified": 2}, {}, [[self.cues[1]]])
+        self.assertEqual(library.similar_search("taek cover"), [])

@@ -148,7 +148,7 @@ function showReleaseHistory(releases) {
   }
 }
 
-async function searchLibrary() {
+async function searchLibrary(similar = false) {
   const query = fields.search.value.trim();
   const token = ++state.searchRequest;
   $("search-results").hidden = !query;
@@ -156,11 +156,23 @@ async function searchLibrary() {
   $("result-count").textContent = "Searching…";
   $("results").replaceChildren();
   try {
-    const results = await api("/api/search?q=" + encodeURIComponent(query));
+    const params = new URLSearchParams({ q: query });
+    if (similar) params.set("similar", "1");
+    const results = await api("/api/search?" + params);
     if (token !== state.searchRequest) return;
-    $("result-count").textContent = results.length === 200 ? "First 200 matches"
-      : results.length + (results.length === 1 ? " match" : " matches");
-    if (!results.length) $("results").append(create("p", "empty-text", "No captions match that phrase."));
+    const kind = similar ? " similar" : " exact";
+    $("result-count").textContent = (results.length === 200 ? "First 200" : results.length) + kind
+      + (results.length === 1 ? " match" : " matches");
+    if (!results.length) {
+      const note = similar ? "No similar captions found." : "No captions match that phrase.";
+      $("results").append(create("p", "empty-text", note));
+      if (!similar) {
+        const retry = create("button", "button secondary", "Try similar matches");
+        retry.type = "button";
+        retry.addEventListener("click", () => searchLibrary(true));
+        $("results").append(retry);
+      }
+    }
     for (const hit of results) {
       const row = create("button", "result-row");
       row.type = "button";

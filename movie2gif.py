@@ -15,6 +15,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from time import monotonic
+from unicodedata import combining, normalize
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
@@ -79,6 +80,51 @@ FROM captions c, json_each(c.fragments) AS f;
 PRAGMA user_version = 1;
 COMMIT;
 """
+SIMILAR_SEARCH_MIGRATION = """
+BEGIN IMMEDIATE;
+CREATE VIRTUAL TABLE IF NOT EXISTS source_cue_trigrams USING fts5(
+    text, content='source_cues', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS source_cues_insert_trigrams AFTER INSERT ON source_cues BEGIN
+    INSERT INTO source_cue_trigrams(rowid,text) VALUES (new.id,new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS source_cues_delete_trigrams AFTER DELETE ON source_cues BEGIN
+    INSERT INTO source_cue_trigrams(source_cue_trigrams,rowid,text) VALUES ('delete',old.id,old.text);
+END;
+INSERT INTO source_cue_trigrams(source_cue_trigrams) VALUES ('rebuild');
+PRAGMA user_version = 2;
+COMMIT;
+"""
+
+
+def caption_words(text):
+    return re.findall(r"[^\W_]+", text)
+
+
+def folded_words(text):
+    return caption_words("".join(char for char in normalize("NFD", text.casefold()) if not combining(char)))
+
+
+def similar_word(expected, candidate):
+    if max(len(expected), len(candidate)) < 4:
+        return False
+    while expected and candidate and expected[0] == candidate[0]:
+        expected, candidate = expected[1:], candidate[1:]
+    while expected and candidate and expected[-1] == candidate[-1]:
+        expected, candidate = expected[:-1], candidate[:-1]
+    return (max(len(expected), len(candidate)) <= 1 or
+            len(expected) == 2 and expected == candidate[::-1] or
+            {expected, candidate} in ({"rn", "m"}, {"cl", "d"}))
+
+
+def similar_phrase(words, text):
+    candidate = folded_words(text)
+    for offset in range(len(candidate) - len(words) + 1):
+        differences = [(expected, actual) for expected, actual in zip(words, candidate[offset:])
+                       if expected != actual]
+        if len(differences) == 1 and similar_word(*differences[0]):
+            return True
+    return False
 
 
 def release_history():
@@ -99,8 +145,9 @@ class Library:
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
-            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
-                db.executescript(SOURCE_CUE_MIGRATION)
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            for migration in (SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION)[version:]:
+                db.executescript(migration)
 
     @contextmanager
     def connection(self):
@@ -143,7 +190,7 @@ class Library:
         return {"video_id": video_id, "cue_count": len(groups)}
 
     def search(self, query):
-        words = re.findall(r"[^\W_]+", query[:240])
+        words = caption_words(query[:240])
         if not words:
             return []
         phrase = '"' + " ".join(words) + '"'
@@ -155,6 +202,35 @@ class Library:
                 WHERE source_cue_search MATCH ? ORDER BY rank, v.id, c.start, c.id LIMIT 200
             """, (phrase,)).fetchall()
         return [dict(row) for row in rows]
+
+    def similar_search(self, query):
+        words = folded_words(query[:240])
+        if not any(len(word) >= 4 for word in words):
+            return []
+        terms = caption_words(query[:240])
+        trigrams = sorted({word[pos:pos + 3] for word in terms for pos in range(len(word) - 2)})
+        # A short typo can destroy every trigram. The prefix pass also finds those candidates.
+        prefixes = sorted({f'"{word[:2]}"*' for word in words if len(word) >= 3})
+        results = {}
+        with self.connection() as db:
+            db.execute("BEGIN")
+            for table, phrase in (
+                ("source_cue_trigrams", " OR ".join(f'"{token}"' for token in trigrams)),
+                ("source_cue_search", " OR ".join(prefixes)),
+            ):
+                if not phrase:
+                    continue
+                rows = db.execute(f"""
+                    SELECT c.caption_id AS id, c.id AS cue_id, c.video_id, c.start, c.end, c.text, v.title
+                    FROM {table} JOIN source_cues c ON c.id={table}.rowid JOIN videos v ON v.id=c.video_id
+                    WHERE {table} MATCH ? ORDER BY rank, c.id LIMIT 500
+                """, (phrase,))
+                for row in rows:
+                    if row["cue_id"] not in results and similar_phrase(words, row["text"]):
+                        results[row["cue_id"]] = dict(row)
+                        if len(results) == 200:
+                            return list(results.values())
+        return list(results.values())
 
     def timeline(self, video_id, offset, focus, cue_id=None):
         with self.connection() as db:
@@ -497,7 +573,9 @@ class LocalHandler(BaseHTTPRequestHandler):
                 raise media.MediaError("Set MOVIE2GIF_MEDIA_ROOT to browse folders on a network server.")
             self.json_response(media.browse_videos(args.get("folder", [""])[0], args.get("type", [""])[0]))
         elif path == "/api/search":
-            self.json_response(self.app.library.search(args.get("q", [""])[0]))
+            query = args.get("q", [""])[0]
+            search = self.app.library.similar_search if args.get("similar") == ["1"] else self.app.library.search
+            self.json_response(search(query))
         elif match := re.fullmatch(r"/api/videos/(\d+)/captions", path):
             offset = max(0, int(args.get("offset", [0])[0]))
             focus = int(args["focus"][0]) if "focus" in args else None
