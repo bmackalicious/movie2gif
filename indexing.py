@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic, time_ns
 import traceback
 from uuid import uuid4
@@ -50,15 +50,22 @@ class IndexQueue:
         self.transcribe_video = transcribe_video
         self.stop = Event()
         self.wake = Event()
+        self.active_lock = Lock()
+        self.active = None
         with self.library.connection() as db:
             for table in ("index_scans", "index_files"):
                 db.execute(f"UPDATE {table} SET state='queued', message='Queued after restart…' WHERE state='running'")
+            db.execute("""UPDATE index_files SET state='cancelled', message='Transcription cancelled.', percent=NULL
+                WHERE state='cancelling'""")
         self.worker = Thread(target=self.run, name="caption-index", daemon=True)
         self.worker.start()
 
     def close(self):
         self.stop.set()
         self.wake.set()
+        with self.active_lock:
+            if self.active:
+                self.active[1].set()
         self.worker.join(timeout=5)
 
     def add_folder(self, path, extension, recursive):
@@ -79,12 +86,12 @@ class IndexQueue:
                     requested_track=excluded.requested_track, request_kind=excluded.request_kind,
                     tracks=NULL, percent=NULL, result=NULL,
                     observed_size=excluded.observed_size, observed_modified=excluded.observed_modified
-                WHERE state!='running' RETURNING id
+                WHERE state NOT IN ('running','cancelling') RETURNING id
             """, (uuid4().hex, str(path), time_ns(), track, kind, *fingerprint)).fetchone()
             if row is None:
-                row = db.execute("""SELECT id,requested_track,request_kind,observed_size,observed_modified
+                row = db.execute("""SELECT id,state,requested_track,request_kind,observed_size,observed_modified
                     FROM index_files WHERE path=?""", (str(path),)).fetchone()
-                if (row["requested_track"], row["request_kind"]) != (track, kind) or (
+                if row["state"] == "cancelling" or (row["requested_track"], row["request_kind"]) != (track, kind) or (
                     kind == "transcription" and (row["observed_size"], row["observed_modified"]) != fingerprint
                 ):
                     raise media.MediaError("This video is already being indexed. Wait for it to finish before changing tracks.")
@@ -95,7 +102,7 @@ class IndexQueue:
         with self.library.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             item = db.execute("SELECT state,tracks,request_kind FROM index_files WHERE id=?", (file_id,)).fetchone()
-            if item is None or item["state"] not in ("error", "review"):
+            if item is None or item["state"] not in ("error", "review", "cancelled"):
                 raise media.MediaError("This indexing job is not awaiting review or retry.")
             if item["state"] == "review" and not any(
                 option["index"] == track for option in json.loads(item["tracks"])
@@ -109,6 +116,20 @@ class IndexQueue:
             """, (time_ns(), track, file_id))
         self.wake.set()
 
+    def cancel_transcription(self, file_id):
+        with self.active_lock, self.library.connection() as db:
+            item = db.execute("""
+                UPDATE index_files SET state=CASE state WHEN 'running' THEN 'cancelling' ELSE 'cancelled' END,
+                    message=CASE state WHEN 'running' THEN 'Stopping after the current audio window…'
+                        ELSE 'Transcription cancelled.' END,
+                    percent=NULL
+                WHERE id=? AND request_kind='transcription' AND state IN ('queued','running') RETURNING state
+            """, (file_id,)).fetchone()
+            if item is None:
+                raise media.MediaError("This transcription job is no longer pending.")
+            if item["state"] == "cancelling" and self.active and self.active[0] == file_id:
+                self.active[1].set()
+
     def status(self):
         with self.library.connection() as db:
             db.execute("BEGIN")
@@ -116,9 +137,11 @@ class IndexQueue:
             files = db.execute("""
                 SELECT id,path,state,message,tracks,percent,request_kind,
                     observed_size || ':' || observed_modified AS source_revision FROM index_files
-                WHERE state IN ('running','queued','review','needs_captions','error')
-                ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'review' THEN 1 WHEN 'needs_captions' THEN 2
-                    WHEN 'error' THEN 3 ELSE 4 END,
+                WHERE state IN ('running','cancelling','queued','review','needs_captions','error','cancelled')
+                ORDER BY CASE WHEN state IN ('running','cancelling') THEN 0
+                    WHEN state='queued' AND request_kind='transcription' THEN 1
+                    WHEN state='review' THEN 2 WHEN state='needs_captions' THEN 3
+                    WHEN state='error' THEN 4 WHEN state='cancelled' THEN 5 ELSE 6 END,
                     queued_at LIMIT 50
             """).fetchall()
             scans = db.execute("""
@@ -148,14 +171,25 @@ class IndexQueue:
                 RETURNING *
             """).fetchone()
 
+    def claim_file(self):
+        with self.active_lock:
+            if not self.stop.is_set() and (item := self.claim("index_files")):
+                self.active = (item["id"], Event())
+                return item
+            return None
+
     def run(self):
         while not self.stop.is_set():
             self.wake.clear()
             try:
                 if scan := self.claim("index_scans"):
                     self.scan(scan)
-                elif item := self.between_renders(lambda: self.claim("index_files")):
-                    self.process(item)
+                elif item := self.between_renders(self.claim_file):
+                    try:
+                        self.process(item, self.active[1])
+                    finally:
+                        with self.active_lock:
+                            self.active = None
                 else:
                     self.wake.wait(0.6)
             except Exception:
@@ -212,17 +246,19 @@ class IndexQueue:
             db.execute("UPDATE index_scans SET state=?,message=?,found=? WHERE id=?",
                        ("error" if errors else "done", notice, len(paths), scan["id"]))
 
-    def process(self, item):
+    def process(self, item, cancel):
         last_update = 0
 
         def progress(message, percent=None):
             nonlocal last_update
             if monotonic() - last_update >= 0.35:
                 with self.library.connection() as db:
-                    db.execute("UPDATE index_files SET message=?,percent=? WHERE id=?", (message, percent, item["id"]))
+                    db.execute("UPDATE index_files SET message=?,percent=? WHERE id=? AND state='running'",
+                               (message, percent, item["id"]))
                 last_update = monotonic()
 
         try:
+            media.check_cancelled(cancel)
             progress("Checking the video…")
             path = media.source_path(item["path"])
             stat = path.stat()
@@ -240,7 +276,7 @@ class IndexQueue:
                 self.finish(item, "skipped", "Already indexed. The video is unchanged.",
                             {"video_id": existing["id"], "cue_count": existing["cue_count"]})
                 return
-            info = media.probe(path, cancel=self.stop)
+            info = media.probe(path, cancel=cancel)
             if fingerprint != (info["size"], info["modified"]):
                 raise media.MediaError("The file changed while it was being checked. Retry after it finishes copying.")
             tracks = info["tracks"]
@@ -257,7 +293,7 @@ class IndexQueue:
                     raise media.MediaError("This audio track is unavailable. Open the video again to choose a track.")
                 if self.transcribe_video is None:
                     raise media.MediaError("The transcription service is not configured.")
-                indexed = self.transcribe_video(path, info, track, progress, self.stop)
+                indexed = self.transcribe_video(path, info, track, progress, cancel)
                 self.finish(item, "indexed", "Generated captions indexed.", indexed)
                 return
             if not tracks:
@@ -271,12 +307,18 @@ class IndexQueue:
             if track is None:
                 self.finish(item, "review", "Choose a subtitle track to index this video.", tracks=tracks, info=info)
                 return
-            indexed = self.index_video(path, info, track, progress, self.stop)
+            indexed = self.index_video(path, info, track, progress, cancel)
             self.finish(item, "indexed", "Captions indexed.", indexed)
         except media.RenderCancelled:
+            if not self.stop.is_set():
+                self.finish(item, "cancelled", "Transcription cancelled.")
             return
         except (media.MediaError, OSError, ValueError, RuntimeError) as error:
-            self.finish(item, "error", str(error))
+            if cancel.is_set():
+                if not self.stop.is_set():
+                    self.finish(item, "cancelled", "Transcription cancelled.")
+            else:
+                self.finish(item, "error", str(error))
         except Exception:
             traceback.print_exc()
             self.finish(item, "error", "Indexing failed. See the app terminal for details.")
@@ -285,7 +327,7 @@ class IndexQueue:
         fingerprint = (None, None)
         if info:
             fingerprint = (info["size"], info["modified"])
-        elif state == "error" and item["request_kind"] == "transcription":
+        elif state in ("error", "cancelled") and item["request_kind"] == "transcription":
             fingerprint = (item["observed_size"], item["observed_modified"])
         with self.library.connection() as db:
             db.execute("""

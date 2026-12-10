@@ -22,10 +22,10 @@ RUN apt-get update \
 COPY --from=build /build/bin/whisper-cli /usr/local/bin/
 COPY --from=build /src/whisper/LICENSE /usr/local/share/doc/whisper.cpp/LICENSE
 WORKDIR /app
-COPY service.py ./
+COPY service.py models.py ./transcription/
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 RUN whisper-cli --version
 EXPOSE 8766
-CMD ["python", "service.py", "--bind", "0.0.0.0"]
+CMD ["python", "-m", "transcription.service", "--bind", "0.0.0.0"]

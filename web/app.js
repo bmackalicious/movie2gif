@@ -1011,18 +1011,35 @@ function queueItem(path, note) {
   return row;
 }
 
+function transcriptionCancel(file) {
+  const button = create("button", "button secondary", "Cancel transcription");
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await api("/api/indexing/files/" + file.id + "/cancel", {});
+      message("queue-message", "");
+      await refreshQueue();
+    } catch (error) {
+      message("queue-message", error.message, true);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 function renderIndexQueue(queue) {
   const { counts, files, scans } = queue;
   const details = $("index-queue");
   details.hidden = !scans.length && !files.length;
-  const waiting = (counts.queued || 0) + (counts.running || 0);
+  const waiting = (counts.queued || 0) + (counts.running || 0) + (counts.cancelling || 0);
   const attention = (counts.review || 0) + (counts.needs_captions || 0) + (counts.error || 0);
   const scanRunning = scans.some((scan) => ["running", "queued"].includes(scan.state));
   const summary = [scanRunning ? "Scanning" : "", waiting ? waiting + " pending" : "", attention ? attention + " to review" : ""];
   $("queue-summary").textContent = ["Indexing queue", ...summary.filter(Boolean)].join(" · ");
   const visibleScans = scans.filter((scan, index) => index === 0 || scan.state === "error" || ["running", "queued"].includes(scan.state));
   $("queue-scans").replaceChildren(...visibleScans.map((scan) => queueItem(scan.path, scan.message)));
-  const active = files.find((file) => file.state === "running");
+  const active = files.find((file) => ["running", "cancelling"].includes(file.state));
   $("queue-active").replaceChildren();
   if (active) {
     const row = queueItem(active.path, active.message);
@@ -1031,12 +1048,18 @@ function renderIndexQueue(queue) {
     if (Number.isFinite(active.percent)) progress.value = active.percent;
     progress.setAttribute("aria-label", active.request_kind === "transcription" ? "Transcription progress" : "Indexing progress");
     row.append(progress);
+    if (active.request_kind === "transcription" && active.state === "running") row.append(transcriptionCancel(active));
+    $("queue-active").append(row);
+  }
+  for (const file of files.filter(item => item.state === "queued" && item.request_kind === "transcription")) {
+    const row = queueItem(file.path, "Waiting to transcribe…");
+    row.append(transcriptionCancel(file));
     $("queue-active").append(row);
   }
   const complete = [counts.indexed ? counts.indexed + " indexed" : "", counts.skipped ? counts.skipped + " unchanged" : ""].filter(Boolean);
   if (complete.length) $("queue-active").append(create("small", "", complete.join(" · ")));
 
-  const pendingReview = files.filter((file) => ["review", "needs_captions", "error"].includes(file.state));
+  const pendingReview = files.filter((file) => ["review", "needs_captions", "error", "cancelled"].includes(file.state));
   const reviewKey = JSON.stringify(pendingReview);
   if (state.queueAttention === reviewKey) return;
   state.queueAttention = reviewKey;
@@ -1097,7 +1120,8 @@ async function refreshQueue() {
     const queue = await api("/api/indexing");
     if (token !== state.indexingRequest) return;
     renderIndexQueue(queue);
-    if (queue.counts.queued || queue.counts.running || queue.scans.some((scan) => ["running", "queued"].includes(scan.state))) {
+    if (queue.counts.queued || queue.counts.running || queue.counts.cancelling
+        || queue.scans.some((scan) => ["running", "queued"].includes(scan.state))) {
       delay = 950;
     }
     if (queue.library_version !== state.indexingVersion) {

@@ -172,3 +172,29 @@ class IndexQueueTests(unittest.TestCase):
         queue.add_video(source, 1, kind="transcription", fingerprint=fingerprint)
         self.wait_until(lambda: queue.read(job)["state"] == "error")
         self.assertEqual(self.library.search("lantern is ready"), [result])
+
+    def test_cancel_queued_and_running_transcription(self):
+        source = self.file("dialogue.mkv").resolve()
+        stat = source.stat()
+        ready = Event()
+        started = Event()
+
+        def generate(path, info, track, progress, cancel):
+            started.set()
+            cancel.wait(8)
+            media.check_cancelled(cancel)
+            self.fail("The running transcription did not receive cancellation")
+
+        queue = IndexQueue(self.library, self.index, lambda claim: claim() if ready.is_set() else None, generate)
+        self.addCleanup(queue.close)
+        job = queue.add_video(source, 2, kind="transcription", fingerprint=(stat.st_size, stat.st_mtime_ns))
+        queue.cancel_transcription(job)
+        self.assertEqual(queue.read(job)["state"], "cancelled")
+        self.assertFalse(started.is_set())
+
+        ready.set()
+        queue.retry(job, None)
+        self.assertTrue(started.wait(8))
+        queue.cancel_transcription(job)
+        self.wait_until(lambda: queue.read(job)["state"] == "cancelled")
+        self.assertEqual(self.library.listing(), [])

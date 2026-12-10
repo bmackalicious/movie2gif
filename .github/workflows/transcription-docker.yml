@@ -6,7 +6,15 @@ on:
     branches: [main]
     paths:
       - .github/workflows/transcription-docker.yml
+      - .dockerignore
+      - Dockerfile
+      - compose*.yaml
+      - indexing.py
+      - media.py
+      - movie2gif.py
+      - tests/smoke_transcription_stack.py
       - transcription/**
+      - transcription_client.py
 
 permissions:
   contents: read
@@ -14,16 +22,43 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: movie2gif-transcription-smoke
+      MOVIE2GIF_BUILD_CONTEXT: .
+      MOVIE2GIF_TRANSCRIPTION_BUILD_CONTEXT: ./transcription
     steps:
       - name: Check out the tested commit
         run: |
           git init -q
           git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-      - name: Build the CPU image
-        run: docker build --pull --tag movie2gif-transcription:smoke transcription
-      - name: Check the engine in the runtime image
+          printf 'MOVIE2GIF_MEDIA_DIR=%s\n' "$RUNNER_TEMP/transcription-media" >> "$GITHUB_ENV"
+          printf 'MOVIE2GIF_MODEL_DIR=%s\n' "$RUNNER_TEMP/transcription-models" >> "$GITHUB_ENV"
+      - name: Provision the models and generate a speech fixture
         run: |
-          docker run --rm --network none --read-only --cap-drop ALL --entrypoint whisper-cli \
-            movie2gif-transcription:smoke --version
+          python3 -m transcription.provision "$MOVIE2GIF_MODEL_DIR"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends espeak-ng
+          mkdir -p "$MOVIE2GIF_MEDIA_DIR"
+          espeak-ng -v en-us -s 140 -w "$MOVIE2GIF_MEDIA_DIR/speech.wav" \
+            'The copper lantern is hanging by the garden gate.'
+      - name: Build and start the optional Compose service
+        run: |
+          docker compose -f compose.yaml -f compose.transcription.yaml build --pull
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$MOVIE2GIF_MEDIA_DIR:/media" --entrypoint ffmpeg movie2gif:local \
+            -v error -f lavfi -i 'color=blue:size=160x90:rate=25:duration=8' \
+            -itsoffset 2 -i /media/speech.wav -map 0:v -map 1:a -c:v libx264 -c:a pcm_s16le /media/lantern.mkv
+          cp "$MOVIE2GIF_MEDIA_DIR/lantern.mkv" "$MOVIE2GIF_MEDIA_DIR/recovery.mkv"
+          docker compose -f compose.yaml -f compose.transcription.yaml up -d --no-build
+          container=$(docker compose -f compose.yaml -f compose.transcription.yaml ps -q transcription)
+          test -z "$(docker port "$container")"
+          test "$(docker network inspect --format '{{.Internal}}' "${COMPOSE_PROJECT_NAME}_transcription")" = true
+      - name: Verify search, rendering, and restart recovery
+        run: python3 -m tests.smoke_transcription_stack
+      - name: Remove the test stack
+        if: always()
+        run: |
+          docker compose -f compose.yaml -f compose.transcription.yaml logs || true
+          docker compose -f compose.yaml -f compose.transcription.yaml down -v

@@ -17,7 +17,24 @@ python movie2gif.py --open
 
 Choose a video without subtitles in **Add video** or from the folder scan results under **Sources**. The default audio track is preselected. Choose **Transcribe** to queue the job. Its captions appear in Search with a **Generated** label after it completes. For videos with several audio tracks, MP4 renders use the track that supplied the captions.
 
-The service URL is set on the app host. A Movie to GIF container needs a URL it can reach from inside its own network.
+## CPU pilot with Docker Compose
+
+On the Docker host, use a checkout of this repository. Set the media directory to the folder already used by Movie to GIF. Provision the model files once in a persistent directory.
+
+```sh
+export MOVIE2GIF_MEDIA_DIR=/path/to/videos
+export MOVIE2GIF_MODEL_DIR="$PWD/.tools/whisper"
+python3 -m transcription.provision "$MOVIE2GIF_MODEL_DIR"
+docker compose -f compose.yaml -f compose.transcription.yaml up -d --build
+```
+
+The optional Compose file builds both images from GitHub `main`. To build a local checkout, set `MOVIE2GIF_BUILD_CONTEXT=.` and `MOVIE2GIF_TRANSCRIPTION_BUILD_CONTEXT=./transcription`.
+
+For a Portainer Git stack, use `compose.yaml` and add `compose.transcription.yaml` as an additional Compose file. Set `MOVIE2GIF_MODEL_DIR` to the absolute path provisioned on the Docker host along with your existing stack variables. Use the existing stack name to keep its Movie to GIF data volume.
+
+The inference service runs as a non-root user on an internal network with no published port. It can read the verified model directory and gets audio windows from Movie to GIF. Keep the computer's model directory readable by UID 10001.
+
+Track transcription progress and use **Cancel transcription** in the Sources queue. An active job stops after its current audio window. Pending jobs resume after the app restarts. New windows wait while a clip render is pending.
 
 ## Build and run a local smoke test
 
@@ -25,15 +42,7 @@ From the repository root on Linux with Docker, download multilingual Whisper Sma
 
 ```sh
 mkdir -p .tools/whisper
-curl --fail --location --output .tools/whisper/ggml-small.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin &&
-curl --fail --location --output .tools/whisper/ggml-silero-v6.2.0.bin \
-  https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin &&
-printf '%s  %s\n' \
-  1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b \
-  .tools/whisper/ggml-small.bin \
-  2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987 \
-  .tools/whisper/ggml-silero-v6.2.0.bin | sha256sum -c - &&
+python3 -m transcription.provision .tools/whisper &&
 docker build -t movie2gif-transcription:local transcription &&
 docker run -d --rm --name movie2gif-transcription --network none \
   --read-only --cap-drop ALL --security-opt no-new-privileges \

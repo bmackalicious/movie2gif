@@ -1,0 +1,43 @@
+# Enable with docker compose -f compose.yaml -f compose.transcription.yaml up -d --build.
+services:
+  movie2gif:
+    build:
+      context: "${MOVIE2GIF_BUILD_CONTEXT:-https://github.com/bmackalicious/movie2gif.git#main}"
+    environment:
+      MOVIE2GIF_TRANSCRIPTION_URL: "http://transcription:8766"
+    depends_on:
+      transcription:
+        condition: service_healthy
+    networks:
+      - default
+      - transcription
+
+  transcription:
+    image: movie2gif-transcription:local
+    build:
+      context: "${MOVIE2GIF_TRANSCRIPTION_BUILD_CONTEXT:-https://github.com/bmackalicious/movie2gif.git#main:transcription}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=8m
+    volumes:
+      - type: bind
+        source: ${MOVIE2GIF_MODEL_DIR:?Set MOVIE2GIF_MODEL_DIR to the provisioned models directory}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - transcription
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8766/v1/capabilities', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  transcription:
+    internal: true

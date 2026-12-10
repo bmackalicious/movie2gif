@@ -14,9 +14,8 @@ from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 import wave
 
+from .models import SILERO_VAD, WHISPER_SMALL
 
-MODEL_SHA256 = "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
-VAD_SHA256 = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
 SAMPLE_RATE = 16000
 MAX_AUDIO_SECONDS = 60
 MAX_WAV_BYTES = MAX_AUDIO_SECONDS * SAMPLE_RATE * 2 + 4096
@@ -50,17 +49,17 @@ class WhisperSmall:
     def __init__(self, executable, model, threads):
         self.executable = executable
         self.model = model.resolve()
-        self.vad = self.model.with_name("ggml-silero-v6.2.0.bin")
+        self.vad = self.model.with_name(SILERO_VAD[0])
         self.threads = threads
-        for path, digest in ((self.model, MODEL_SHA256), (self.vad, VAD_SHA256)):
+        for path, digest in ((self.model, WHISPER_SMALL[1]), (self.vad, SILERO_VAD[1])):
             with path.open("rb") as source:
                 if file_digest(source, "sha256").hexdigest() != digest:
                     raise ValueError(f"{path.name} failed its SHA-256 check.")
         version = subprocess.run([executable, "--version"], capture_output=True, text=True, check=True, timeout=10)
         self.backend = {
             "engine": "whisper.cpp", "version": version.stdout.strip().removeprefix("whisper.cpp version: "),
-            "model": "whisper-small", "model_sha256": MODEL_SHA256, "device": "cpu",
-            "vad": "silero-v6.2.0", "vad_sha256": VAD_SHA256,
+            "model": "whisper-small", "model_sha256": WHISPER_SMALL[1], "device": "cpu",
+            "vad": "silero-v6.2.0", "vad_sha256": SILERO_VAD[1],
         }
 
     def transcribe(self, audio, language, offset_ms):
@@ -180,7 +179,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
-    parser.add_argument("--model", type=Path, default=Path("/models/ggml-small.bin"))
+    parser.add_argument("--model", type=Path, default=Path("/models") / WHISPER_SMALL[0])
     parser.add_argument("--whisper", default="whisper-cli")
     parser.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
     args = parser.parse_args()

@@ -538,7 +538,8 @@ class MovieApp:
         with TemporaryDirectory(dir=self.scratch) as folder:
             scratch = Path(folder)
             if generated:
-                groups, track = self.transcription.captions(path, info, track, scratch, progress, cancel)
+                groups, track = self.transcription.captions(path, info, track, scratch, progress, cancel,
+                                                            self.jobs.render_busy)
             else:
                 groups = media.extract_captions(path, track, scratch, info["duration"], progress, cancel=cancel)
             assert_same_file(path, info)
@@ -939,6 +940,9 @@ class LocalHandler(BaseHTTPRequestHandler):
                 if track is not None and type(track) is not int:
                     raise media.MediaError("Choose a subtitle track to index.")
                 self.app.indexing.retry(match[1], track)
+                self.json_response({}, HTTPStatus.ACCEPTED)
+            elif match := re.fullmatch(r"/api/indexing/files/([0-9a-f]{32})/cancel", self.path):
+                self.app.indexing.cancel_transcription(match[1])
                 self.json_response({}, HTTPStatus.ACCEPTED)
             elif self.path == "/api/render":
                 result = self.app.begin_render(body)
