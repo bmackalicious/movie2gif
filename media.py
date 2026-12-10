@@ -256,24 +256,57 @@ def probe(path, *, cancel=None):
     except (TypeError, ValueError):
         duration = 0
     tracks = []
+    audio_tracks = []
     for item in streams:
-        if item.get("codec_type") != "subtitle":
+        track_type = item.get("codec_type")
+        if track_type not in ("audio", "subtitle"):
             continue
         tags = item.get("tags", {})
         disposition = item.get("disposition", {})
         codec = item.get("codec_name", "unknown")
-        tracks.append({
-            "index": item["index"], "ordinal": len(tracks) + 1, "codec": codec,
+        target = audio_tracks if track_type == "audio" else tracks
+        track = {
+            "index": item["index"], "ordinal": len(target) + 1, "codec": codec,
             "language": tags.get("language", "und"), "title": tags.get("title", ""),
-            "default": bool(disposition.get("default")), "forced": bool(disposition.get("forced")),
-            "bitmap": codec in BITMAP_CODECS,
-        })
+            "default": bool(disposition.get("default")),
+        }
+        if track_type == "subtitle":
+            track.update(forced=bool(disposition.get("forced")), bitmap=codec in BITMAP_CODECS)
+        target.append(track)
+    try:
+        start = float(data.get("format", {}).get("start_time", 0))
+    except (TypeError, ValueError):
+        start = 0
     stat = path.stat()
     return {
         "path": str(path), "title": path.stem.replace("_", " "), "tracks": tracks,
+        "audio_tracks": audio_tracks, "timeline_start": start if math.isfinite(start) else 0,
         "duration": duration if math.isfinite(duration) else 0,
         "picture": picture["index"], "size": stat.st_size, "modified": stat.st_mtime_ns,
     }
+
+
+def extract_transcription_audio(path, info, track, output, *, start_ms, duration_ms, cancel=None):
+    """Write a 16 kHz mono PCM window aligned to the source playback timeline."""
+    if type(track) is not int or not any(audio["index"] == track for audio in info["audio_tracks"]):
+        raise MediaError("Choose an audio track from this video.")
+    if type(start_ms) is not int or start_ms < 0 or type(duration_ms) is not int or duration_ms <= 0:
+        raise MediaError("Choose a valid audio window.")
+
+    start = info["timeline_start"] + start_ms / 1000
+    end = start + duration_ms / 1000
+    # Keep the demuxer timestamps so a delayed audio stream retains its offset.
+    # The resampler fills silence between the start of the window and first sample.
+    filters = (
+        f"atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-({start:.6f})/TB,"
+        "aresample=16000:async=1:first_pts=0"
+    )
+    run("ffmpeg", [
+        "-v", "error", "-y", "-copyts", "-ss", f"{start_ms / 1000:.3f}",
+        "-protocol_whitelist", "file,crypto,data", "-i", path,
+        "-map", f"0:{track}", "-af", filters, "-t", f"{duration_ms / 1000:.3f}",
+        "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", output,
+    ], timeout=120, cancel=cancel)
 
 
 def time_ms(value):

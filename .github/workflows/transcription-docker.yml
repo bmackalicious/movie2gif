@@ -1,0 +1,29 @@
+name: Transcription Docker build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/transcription-docker.yml
+      - transcription/**
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the tested commit
+        run: |
+          git init -q
+          git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Build the CPU image
+        run: docker build --pull --tag movie2gif-transcription:smoke transcription
+      - name: Check the engine in the runtime image
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --entrypoint whisper-cli \
+            movie2gif-transcription:smoke --version

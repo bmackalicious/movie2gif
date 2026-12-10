@@ -85,4 +85,6 @@ Normal exports check the saved source path and file metadata. History calculates
 
 See the [changelog](CHANGELOG.md) or open **Changelog** in the app for dated, high-level release notes. Use patch releases such as 0.0.2 for fixes and small improvements. Increase the minor or major version when the scope warrants it.
 
+The optional [CPU transcription service](transcription/README.md) can be built and tested independently during development.
+
 The app's source code is available under the [MIT License](LICENSE). Setup downloads [FFmpeg](https://ffmpeg.org/legal.html) and [Subtitle Edit](https://github.com/SubtitleEdit/subtitleedit/blob/v5.4.0/LICENSE) separately from their upstream distributions. Those tools retain their own licenses.
