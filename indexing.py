@@ -28,6 +28,13 @@ PRAGMA user_version = 3;
 COMMIT;
 """
 
+TRANSCRIPTION_MIGRATION = """
+BEGIN IMMEDIATE;
+ALTER TABLE index_files ADD COLUMN request_kind TEXT NOT NULL DEFAULT 'subtitle';
+PRAGMA user_version = 6;
+COMMIT;
+"""
+
 
 def automatic_track(tracks):
     full = [track for track in tracks if not track["forced"]
@@ -36,10 +43,11 @@ def automatic_track(tracks):
 
 
 class IndexQueue:
-    def __init__(self, library, index_video, between_renders):
+    def __init__(self, library, index_video, between_renders, transcribe_video=None):
         self.library = library
         self.index_video = index_video
         self.between_renders = between_renders
+        self.transcribe_video = transcribe_video
         self.stop = Event()
         self.wake = Event()
         with self.library.connection() as db:
@@ -61,19 +69,24 @@ class IndexQueue:
             """, (scan_id, str(path), extension, recursive))
         self.wake.set()
 
-    def add_video(self, path, track):
+    def add_video(self, path, track, *, kind="subtitle", fingerprint=(None, None)):
         with self.library.connection() as db:
             row = db.execute("""
-                INSERT INTO index_files(id,path,state,message,queued_at,requested_track)
-                VALUES (?,?,'queued','Waiting to index…',?,?)
+                INSERT INTO index_files(id,path,state,message,queued_at,requested_track,request_kind,
+                    observed_size,observed_modified)
+                VALUES (?,?,'queued','Waiting to index…',?,?,?,?,?)
                 ON CONFLICT(path) DO UPDATE SET state='queued', message=excluded.message, queued_at=excluded.queued_at,
-                    requested_track=excluded.requested_track, tracks=NULL, percent=NULL, result=NULL,
-                    observed_size=NULL, observed_modified=NULL
+                    requested_track=excluded.requested_track, request_kind=excluded.request_kind,
+                    tracks=NULL, percent=NULL, result=NULL,
+                    observed_size=excluded.observed_size, observed_modified=excluded.observed_modified
                 WHERE state!='running' RETURNING id
-            """, (uuid4().hex, str(path), time_ns(), track)).fetchone()
+            """, (uuid4().hex, str(path), time_ns(), track, kind, *fingerprint)).fetchone()
             if row is None:
-                row = db.execute("SELECT id,requested_track FROM index_files WHERE path=?", (str(path),)).fetchone()
-                if row["requested_track"] != track:
+                row = db.execute("""SELECT id,requested_track,request_kind,observed_size,observed_modified
+                    FROM index_files WHERE path=?""", (str(path),)).fetchone()
+                if (row["requested_track"], row["request_kind"]) != (track, kind) or (
+                    kind == "transcription" and (row["observed_size"], row["observed_modified"]) != fingerprint
+                ):
                     raise media.MediaError("This video is already being indexed. Wait for it to finish before changing tracks.")
         self.wake.set()
         return row["id"]
@@ -81,13 +94,15 @@ class IndexQueue:
     def retry(self, file_id, track):
         with self.library.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            item = db.execute("SELECT state,tracks FROM index_files WHERE id=?", (file_id,)).fetchone()
+            item = db.execute("SELECT state,tracks,request_kind FROM index_files WHERE id=?", (file_id,)).fetchone()
             if item is None or item["state"] not in ("error", "review"):
                 raise media.MediaError("This indexing job is not awaiting review or retry.")
             if item["state"] == "review" and not any(
                 option["index"] == track for option in json.loads(item["tracks"])
             ):
                 raise media.MediaError("Choose one of the available subtitle tracks.")
+            if item["request_kind"] == "transcription" and track is not None:
+                raise media.MediaError("Choose the audio track using Transcribe.")
             db.execute("""
                 UPDATE index_files SET state='queued', message='Waiting to index…', queued_at=?,
                     requested_track=coalesce(?,requested_track), tracks=NULL, percent=NULL, result=NULL WHERE id=?
@@ -99,9 +114,11 @@ class IndexQueue:
             db.execute("BEGIN")
             counts = dict(db.execute("SELECT state,count(*) FROM index_files GROUP BY state").fetchall())
             files = db.execute("""
-                SELECT id,path,state,message,tracks,percent FROM index_files
-                WHERE state IN ('running','queued','review','error')
-                ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'review' THEN 1 WHEN 'error' THEN 2 ELSE 3 END,
+                SELECT id,path,state,message,tracks,percent,request_kind,
+                    observed_size || ':' || observed_modified AS source_revision FROM index_files
+                WHERE state IN ('running','queued','review','needs_captions','error')
+                ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'review' THEN 1 WHEN 'needs_captions' THEN 2
+                    WHEN 'error' THEN 3 ELSE 4 END,
                     queued_at LIMIT 50
             """).fetchall()
             scans = db.execute("""
@@ -118,7 +135,8 @@ class IndexQueue:
         if item is None:
             return None
         result = dict(item) | {"result": json.loads(item["result"] or "null")}
-        result["state"] = {"indexed": "done", "skipped": "done", "review": "error"}.get(item["state"], item["state"])
+        result["state"] = {"indexed": "done", "skipped": "done", "review": "error",
+                           "needs_captions": "error"}.get(item["state"], item["state"])
         return result
 
     def claim(self, table):
@@ -179,8 +197,10 @@ class IndexQueue:
                 db.executemany("""
                     INSERT INTO index_files(id,path,queued_at,state,message) VALUES (?,?,?,'queued','Waiting to index…')
                     ON CONFLICT(path) DO UPDATE SET state='queued', message=excluded.message,
-                        queued_at=excluded.queued_at, requested_track=NULL, percent=NULL, result=NULL
-                    WHERE state IN ('indexed','skipped')
+                        queued_at=excluded.queued_at, requested_track=NULL, request_kind='subtitle',
+                        percent=NULL, result=NULL
+                    WHERE state IN ('indexed','skipped','needs_captions') OR
+                        (state='error' AND request_kind='subtitle' AND message='No subtitle tracks were found in this video.')
                 """, batch)
                 db.execute("UPDATE index_scans SET found=?,message='Finding videos…' WHERE id=?", (len(paths), scan["id"]))
         if self.stop.is_set():
@@ -209,10 +229,14 @@ class IndexQueue:
             existing = self.library.indexed_source(str(path))
             requested = item["requested_track"]
             fingerprint = (stat.st_size, stat.st_mtime_ns)
-            if item["observed_size"] is not None and fingerprint != (item["observed_size"], item["observed_modified"]):
+            changed = item["observed_size"] is not None and fingerprint != (item["observed_size"], item["observed_modified"])
+            transcribe = item["request_kind"] == "transcription"
+            if changed and not transcribe:
                 requested = None
-            if (existing and fingerprint == (existing["size"], existing["modified"])
-                    and (requested is None or requested == existing["track"]["index"])):
+            if (not transcribe and existing and fingerprint == (existing["size"], existing["modified"])
+                    and (requested is None or (
+                        existing["track"].get("kind") != "generated" and requested == existing["track"]["index"]
+                    ))):
                 self.finish(item, "skipped", "Already indexed. The video is unchanged.",
                             {"video_id": existing["id"], "cue_count": existing["cue_count"]})
                 return
@@ -220,8 +244,28 @@ class IndexQueue:
             if fingerprint != (info["size"], info["modified"]):
                 raise media.MediaError("The file changed while it was being checked. Retry after it finishes copying.")
             tracks = info["tracks"]
+            if transcribe:
+                if tracks:
+                    raise media.MediaError("This video has a subtitle track. Use Add video to index its captions.")
+                audio = info["audio_tracks"]
+                if changed and audio:
+                    self.finish(item, "needs_captions", "The video changed. Choose an audio track again.",
+                                tracks=audio, info=info)
+                    return
+                track = next((option for option in audio if option["index"] == requested), None)
+                if track is None:
+                    raise media.MediaError("This audio track is unavailable. Open the video again to choose a track.")
+                if self.transcribe_video is None:
+                    raise media.MediaError("The transcription service is not configured.")
+                indexed = self.transcribe_video(path, info, track, progress, self.stop)
+                self.finish(item, "indexed", "Generated captions indexed.", indexed)
+                return
             if not tracks:
-                raise media.MediaError("No subtitle tracks were found in this video.")
+                if audio := info.get("audio_tracks"):
+                    self.finish(item, "needs_captions", "No subtitle track. Choose Transcribe to generate captions.",
+                                tracks=audio, info=info)
+                    return
+                raise media.MediaError("No audio or subtitle tracks were found in this video.")
             track = automatic_track(tracks) if requested is None else next(
                 (option for option in tracks if option["index"] == requested), None)
             if track is None:
@@ -238,11 +282,16 @@ class IndexQueue:
             self.finish(item, "error", "Indexing failed. See the app terminal for details.")
 
     def finish(self, item, state, message, result=None, *, tracks=None, info=None):
+        fingerprint = (None, None)
+        if info:
+            fingerprint = (info["size"], info["modified"])
+        elif state == "error" and item["request_kind"] == "transcription":
+            fingerprint = (item["observed_size"], item["observed_modified"])
         with self.library.connection() as db:
             db.execute("""
                 UPDATE index_files SET state=?, message=?, tracks=?, result=?, percent=?,
                     observed_size=?, observed_modified=?, completed_at=coalesce(?,completed_at) WHERE id=?
             """, (state, message, json.dumps(tracks) if tracks is not None else None,
                   json.dumps(result) if result is not None else None, 100 if result else None,
-                  info["size"] if info else None, info["modified"] if info else None,
+                  *fingerprint,
                   time_ns() if state == "indexed" else None, item["id"]))

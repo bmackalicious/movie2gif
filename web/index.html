@@ -251,7 +251,7 @@
     </div>
     <form id="source-track-form">
       <p id="source-track-current" class="subline"></p>
-      <label for="source-track-choice">Subtitle track for reindexing</label>
+      <label id="source-track-label" for="source-track-choice">Subtitle track for reindexing</label>
       <select id="source-track-choice" required disabled></select>
       <p id="source-track-status" class="status" role="status"></p>
       <div class="dialog-actions"><button type="submit" class="button primary" id="source-track-submit" disabled>Reindex captions</button></div>
@@ -289,7 +289,7 @@
       </details>
       <button class="button text-button" type="button" id="use-sample" hidden>Use configured sample</button>
       <div id="track-fields" hidden>
-        <label for="track">Subtitle track</label>
+        <label id="import-track-label" for="track">Subtitle track</label>
         <select id="track"></select>
         <p id="track-note" class="subline"></p>
       </div>

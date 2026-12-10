@@ -283,6 +283,7 @@ def probe(path, *, cancel=None):
         "audio_tracks": audio_tracks, "timeline_start": start if math.isfinite(start) else 0,
         "duration": duration if math.isfinite(duration) else 0,
         "picture": picture["index"], "size": stat.st_size, "modified": stat.st_mtime_ns,
+        "source_revision": f"{stat.st_size}:{stat.st_mtime_ns}",
     }
 
 
@@ -568,7 +569,8 @@ def scale_filter(edge):
     return f"scale='{width}':'{height}':flags=lanczos,setsar=1"
 
 
-def prepare_segment(path, picture, start, end, filters, audio, has_audio, fps, directory, filename, *, cancel=None):
+def prepare_segment(path, picture, start, end, filters, audio, has_audio, fps, directory, filename,
+                    *, audio_track=None, cancel=None):
     duration = max(1, round((end - start) * fps / 1000)) / fps
     inputs = window_input(path, start, end)
     if audio and not has_audio:
@@ -580,7 +582,8 @@ def prepare_segment(path, picture, start, end, filters, audio, has_audio, fps, d
         "-threads", "4", "-filter_threads", "2", "-t", f"{duration:.6f}", "-map_chapters", "-1", "-map_metadata", "-1",
     ]
     if audio:
-        arguments += ["-map", "0:a:0" if has_audio else "1:a:0", "-af", "apad", "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000"]
+        audio_map = "0:a:0" if audio_track is None else f"0:{audio_track}"
+        arguments += ["-map", audio_map if has_audio else "1:a:0", "-af", "apad", "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000"]
     else:
         arguments.append("-an")
     run("ffmpeg", [*arguments, filename], cwd=directory, cancel=cancel)
@@ -595,12 +598,12 @@ def concat_input(directory, lengths):
     return ["-f", "concat", "-safe", "1", "-i", "montage.ffconcat"]
 
 
-def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress, *, cancel=None):
+def montage_input(path, picture, ranges, crop, audio, edge, fps, directory, progress, *, audio_track=None, cancel=None):
     lengths = []
     for index, (start, end) in enumerate(ranges, 1):
         progress(f"Preparing caption segment {index} of {len(ranges)}…")
         lengths.append(prepare_segment(path, picture, start, end, [*crop, scale_filter(edge)], audio, audio, fps,
-                                       directory, f"segment-{index}.mkv", cancel=cancel))
+                                       directory, f"segment-{index}.mkv", audio_track=audio_track, cancel=cancel))
     return concat_input(directory, lengths), lengths
 
 
@@ -627,7 +630,7 @@ def rebase_captions(captions, ranges, lengths):
     return rebased
 
 
-def render_clip(path, picture, captions, style, options, output, progress, *, cancel=None):
+def render_clip(path, picture, captions, style, options, output, progress, *, audio_track=None, cancel=None):
     ranges = options.get("ranges")
     if ranges is None:
         ranges = clip_ranges(captions, (), 0, 0, "continuous", 0)
@@ -643,24 +646,26 @@ def render_clip(path, picture, captions, style, options, output, progress, *, ca
             montage_fps = max(MONTAGE_FPS, settings["fps"]) if settings else MONTAGE_FPS
             source, lengths = montage_input(
                 path, picture, ranges, crop, geometry[3] and options["format"] != "gif",
-                montage_edge, montage_fps, directory, progress, cancel=cancel,
+                montage_edge, montage_fps, directory, progress, audio_track=audio_track, cancel=cancel,
             )
             picture = 0
             crop = []
+            audio_track = None
         else:
             start, end = ranges[0]
             source = window_input(path, start, end)
             lengths = [end - start]
         events = rebase_captions(captions, ranges, lengths)
         return encode_clip(source, picture, crop, display_ratio, events, lengths, found_bars, style, options,
-                           directory, output, progress, cancel=cancel)
+                           directory, output, progress, audio_track=audio_track, cancel=cancel)
 
 
 def render_sequence(parts, style, options, output, progress, *, cancel=None):
     if len(parts) == 1:
         part = parts[0]
         return render_clip(part["path"], part["picture"], part["captions"], style,
-                           options | {"ranges": part["ranges"]}, output, progress, cancel=cancel)
+                           options | {"ranges": part["ranges"]}, output, progress,
+                           audio_track=part.get("audio_track"), cancel=cancel)
     geometries = {}
     source_ranges = {}
     for part in parts:
@@ -699,7 +704,8 @@ def render_sequence(parts, style, options, output, progress, *, cancel=None):
                 index = len(totals) + len(lengths) + 1
                 progress(f"Preparing caption segment {index} of {total_parts}…")
                 lengths.append(prepare_segment(path, picture, start, end, [*crop, *fit], audio, geometries[key][3], fps,
-                                               directory, f"segment-{index}.mkv", cancel=cancel))
+                                               directory, f"segment-{index}.mkv",
+                                               audio_track=part.get("audio_track"), cancel=cancel))
             events.extend(cue | {"start": elapsed + cue["start"], "end": elapsed + cue["end"]}
                           for cue in rebase_captions(part["captions"], part["ranges"], lengths))
             totals.extend(lengths)
@@ -710,7 +716,7 @@ def render_sequence(parts, style, options, output, progress, *, cancel=None):
 
 
 def encode_clip(source, picture, crop, display_ratio, events, lengths, found_bars, style, options,
-                directory, output, progress, *, cancel=None):
+                directory, output, progress, *, audio_track=None, cancel=None):
     extension = options["format"]
     cap = options["cap"]
     settings = None
@@ -744,7 +750,8 @@ def encode_clip(source, picture, crop, display_ratio, events, lengths, found_bar
                 f"[b][p]paletteuse=dither={dither}:bayer_scale=4[out]"
             ), "-map", "[out]", "-an", "-loop", str(settings["loop"])]
         else:
-            arguments += ["-map", f"0:{picture}", "-map", "0:a:0?", "-vf", video_filter,
+            audio_map = "0:a:0?" if audio_track is None else f"0:{audio_track}"
+            arguments += ["-map", f"0:{picture}", "-map", audio_map, "-vf", video_filter,
                           "-c:v", "libx264", "-threads", "4", "-preset", "fast", "-pix_fmt", "yuv420p",
                           "-c:a", "aac", "-ac", "2", "-movflags", "+faststart"]
             if cap:

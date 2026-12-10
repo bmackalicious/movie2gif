@@ -1,6 +1,23 @@
 # CPU transcription service
 
-The service accepts short audio windows and returns timed captions. It is an internal component for the Movie to GIF transcription pilot. Movie to GIF's Add video and Search integration is a later step.
+The service accepts short audio windows and returns timed captions. Movie to GIF can use it to index speech from videos without embedded subtitles.
+
+## Connect a local development instance
+
+With `whisper-cli` and the verified models from the next section available locally, start the transcription service and Movie to GIF in separate terminals. For example, on Windows with PowerShell:
+
+```powershell
+python -m transcription.service --whisper 'C:\path\to\whisper-cli.exe' --model '.tools\whisper\ggml-small.bin'
+```
+
+```powershell
+$env:MOVIE2GIF_TRANSCRIPTION_URL = 'http://127.0.0.1:8766'
+python movie2gif.py --open
+```
+
+Choose a video without subtitles in **Add video** or from the folder scan results under **Sources**. The default audio track is preselected. Choose **Transcribe** to queue the job. Its captions appear in Search with a **Generated** label after it completes. For videos with several audio tracks, MP4 renders use the track that supplied the captions.
+
+The service URL is set on the app host. A Movie to GIF container needs a URL it can reach from inside its own network.
 
 ## Build and run a local smoke test
 

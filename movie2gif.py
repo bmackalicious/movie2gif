@@ -21,8 +21,9 @@ from uuid import uuid4
 import webbrowser
 
 from history import ExportHistory, HISTORY_HASH_MIGRATION, HISTORY_MIGRATION, stat_stamp
-from indexing import IndexQueue, QUEUE_MIGRATION
+from indexing import IndexQueue, QUEUE_MIGRATION, TRANSCRIPTION_MIGRATION
 import media
+from transcription_client import TranscriptionClient
 
 
 STATIC = media.ROOT / "web"
@@ -149,7 +150,7 @@ class Library:
             db.executescript(SCHEMA)
             version = db.execute("PRAGMA user_version").fetchone()[0]
             migrations = (SOURCE_CUE_MIGRATION, SIMILAR_SEARCH_MIGRATION, QUEUE_MIGRATION,
-                          HISTORY_MIGRATION, HISTORY_HASH_MIGRATION)
+                          HISTORY_MIGRATION, HISTORY_HASH_MIGRATION, TRANSCRIPTION_MIGRATION)
             for migration in migrations[version:]:
                 db.executescript(migration)
 
@@ -210,7 +211,8 @@ class Library:
         phrase = '"' + " ".join(words) + '"'
         with self.connection() as db:
             rows = db.execute("""
-                SELECT c.caption_id AS id, c.id AS cue_id, c.video_id, c.start, c.end, c.text, v.title
+                SELECT c.caption_id AS id, c.id AS cue_id, c.video_id, c.start, c.end, c.text, v.title,
+                    coalesce(v.track->>'kind'='generated', 0) AS generated
                 FROM source_cue_search
                 JOIN source_cues c ON c.id=source_cue_search.rowid JOIN videos v ON v.id=c.video_id
                 WHERE source_cue_search MATCH ? ORDER BY rank, v.id, c.start, c.id LIMIT 200
@@ -235,7 +237,8 @@ class Library:
                 if not phrase:
                     continue
                 rows = db.execute(f"""
-                    SELECT c.caption_id AS id, c.id AS cue_id, c.video_id, c.start, c.end, c.text, v.title
+                    SELECT c.caption_id AS id, c.id AS cue_id, c.video_id, c.start, c.end, c.text, v.title,
+                        coalesce(v.track->>'kind'='generated', 0) AS generated
                     FROM {table} JOIN source_cues c ON c.id={table}.rowid JOIN videos v ON v.id=c.video_id
                     WHERE {table} MATCH ? ORDER BY rank, c.id LIMIT 500
                 """, (phrase,))
@@ -295,7 +298,10 @@ class Library:
         selected_ids = json.dumps(ids)
         with self.connection() as db:
             db.execute("BEGIN")
-            video = db.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
+            video = db.execute("""
+                SELECT *, CASE WHEN track->>'kind'='generated' THEN track->>'index' END AS audio_track
+                FROM videos WHERE id=?
+            """, (video_id,)).fetchone()
             if revision is not None and revision != db.execute(
                 "SELECT max(id) FROM source_cues WHERE video_id=?", (video_id,)
             ).fetchone()[0]:
@@ -320,7 +326,8 @@ class Library:
             db.execute("BEGIN")
             rows = db.execute("""
                 SELECT c.id AS cue_id, c.video_id, c.start, c.end, c.text,
-                       v.path, v.title, v.size, v.modified, v.duration, v.picture
+                       v.path, v.title, v.size, v.modified, v.duration, v.picture,
+                       CASE WHEN v.track->>'kind'='generated' THEN v.track->>'index' END AS audio_track
                 FROM source_cues c JOIN videos v ON v.id=c.video_id
                 WHERE c.id IN (SELECT value FROM json_each(?))
             """, (ids,)).fetchall()
@@ -451,6 +458,8 @@ def assert_same_file(path, info):
 
 class MovieApp:
     def __init__(self, folder):
+        transcription_url = os.environ.get("MOVIE2GIF_TRANSCRIPTION_URL", "").strip()
+        self.transcription = TranscriptionClient(transcription_url) if transcription_url else None
         self.library = Library(folder)
         self.jobs = Jobs()
         self.previews = folder / "previews"
@@ -460,7 +469,8 @@ class MovieApp:
         for path in (self.previews, self.scratch, self.exports):
             path.mkdir(parents=True, exist_ok=True)
         self.history = ExportHistory(self.library, self.exports, self.previews)
-        self.indexing = IndexQueue(self.library, self.index_video, self.jobs.between_renders)
+        self.indexing = IndexQueue(self.library, self.index_video, self.jobs.between_renders,
+                                   self.transcribe_video if self.transcription else None)
         self.history.start(self.jobs.render_busy)
 
     def videos(self):
@@ -507,10 +517,30 @@ class MovieApp:
             raise media.MediaError("Choose a subtitle track to index.")
         return self.indexing.add_video(path, track_index)
 
-    def index_video(self, path, info, track, progress, cancel):
+    def begin_transcription(self, body):
+        if self.transcription is None:
+            raise media.MediaError("The transcription service is not configured.")
+        path = media.source_path(body.get("path"))
+        track, revision = body.get("track"), body.get("source_revision")
+        if (type(track) is not int or track < 0 or not isinstance(revision, str)
+                or not re.fullmatch(r"[0-9]{1,19}:-?[0-9]{1,19}", revision)):
+            raise media.MediaError("Open the video and choose an audio track to transcribe.")
+        fingerprint = tuple(map(int, revision.split(":")))
+        stat = path.stat()
+        if fingerprint != (stat.st_size, stat.st_mtime_ns):
+            raise media.MediaError("The video changed. Open it again before choosing an audio track.")
+        return self.indexing.add_video(path, track, kind="transcription", fingerprint=fingerprint)
+
+    def transcribe_video(self, path, info, track, progress, cancel):
+        return self.index_video(path, info, track, progress, cancel, generated=True)
+
+    def index_video(self, path, info, track, progress, cancel, *, generated=False):
         with TemporaryDirectory(dir=self.scratch) as folder:
             scratch = Path(folder)
-            groups = media.extract_captions(path, track, scratch, info["duration"], progress, cancel=cancel)
+            if generated:
+                groups, track = self.transcription.captions(path, info, track, scratch, progress, cancel)
+            else:
+                groups = media.extract_captions(path, track, scratch, info["duration"], progress, cancel=cancel)
             assert_same_file(path, info)
             progress("Creating a preview image…")
             poster = scratch / "poster.jpg"
@@ -638,10 +668,10 @@ class MovieApp:
                 captions.append({"start": cue["start"], "end": cue["end"],
                                  "text": caption.replace("\r\n", "\n").replace("\r", "\n")})
             source = next((item for item in metadata if "stamp" in item), metadata[0])
-            if any((item["path"], item["size"], item["modified"], item["picture"]) !=
-                   (source["path"], source["size"], source["modified"], source["picture"])
+            if any((item["path"], item["size"], item["modified"], item["picture"], item.get("audio_track")) !=
+                   (source["path"], source["size"], source["modified"], source["picture"], source.get("audio_track"))
                    or ("stamp" in item and item["stamp"] != source.get("stamp")) for item in metadata):
-                raise media.MediaError("Group quotes from one video with the same source version.")
+                raise media.MediaError("Group quotes from one video with the same source version and audio track.")
             matching = saved_ranges and len(saved_ranges) == len(cut) == saved_ranges[0][2] and all(
                 item[0] == saved_ranges[0][0] for item in saved_ranges)
             original_bounds = [saved_ranges[0][1]] if matching else None
@@ -664,8 +694,8 @@ class MovieApp:
         ranges = media.clip_ranges(bounds, excluded, before, after, cut_mode, round(source.get("duration", 0) * 1000))
         if not ranges:
             raise media.MediaError("The selected captions are outside the video.")
-        return {key: source[key] for key in ("path", "title", "size", "modified", "picture", "duration", "stamp", "sha256")
-                if key in source} | {
+        return {key: source[key] for key in ("path", "title", "size", "modified", "picture", "duration", "stamp", "sha256",
+                                             "audio_track") if source.get(key) is not None} | {
             "captions": captions, "ranges": ranges,
         }
 
@@ -834,6 +864,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             sample = Path(sample_setting) if sample_setting else None
             self.json_response({"videos": self.app.videos(), "tools": media.available_tools(),
                                 "fonts": media.FONTS,
+                                "transcription": self.app.transcription is not None,
                                 "sample": str(sample) if sample and sample.is_absolute() and sample.is_file() else None,
                                 "video_types": sorted(media.VIDEO_EXTENSIONS),
                                 "export_profiles": media.EXPORT_PROFILES,
@@ -893,6 +924,8 @@ class LocalHandler(BaseHTTPRequestHandler):
                 self.json_response(media.probe(media.source_path(body.get("path"))))
             elif self.path == "/api/import":
                 self.json_response({"job": self.app.begin_import(body)}, HTTPStatus.ACCEPTED)
+            elif self.path == "/api/transcribe":
+                self.json_response({"job": self.app.begin_transcription(body)}, HTTPStatus.ACCEPTED)
             elif self.path == "/api/indexing/folders":
                 self.require_media_root()
                 folder = media.folder_path(body.get("folder"))

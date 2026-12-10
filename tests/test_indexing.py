@@ -25,11 +25,15 @@ class IndexQueueTests(unittest.TestCase):
 
     def probe(self, path, *, cancel=None):
         tracks = [{"index": 1, "forced": False, "title": "English"}]
+        audio_tracks = []
         if path.stem == "ambiguous":
             tracks.append({"index": 2, "forced": False, "title": "Spanish"})
+        elif path.stem == "dialogue":
+            tracks = []
+            audio_tracks = [{"index": 1, "default": True}, {"index": 2, "default": False}]
         stat = path.stat()
         return {"path": str(path), "title": path.stem, "size": stat.st_size, "modified": stat.st_mtime_ns,
-                "tracks": tracks, "duration": 10, "picture": 0}
+                "tracks": tracks, "audio_tracks": audio_tracks, "duration": 10, "picture": 0}
 
     def index(self, path, info, track, progress, cancel):
         self.operations.append((path.name, track["index"]))
@@ -129,3 +133,42 @@ class IndexQueueTests(unittest.TestCase):
         self.assertEqual(video["caption_count"], 2)
         self.assertEqual(video["cue_count"], 1)
         self.assertFalse(self.library.search("English"))
+
+    def test_transcription_requires_a_choice_and_keeps_captions_when_a_retry_fails(self):
+        source = self.file("dialogue.mkv").resolve()
+        stat = source.stat()
+        fingerprint = (stat.st_size, stat.st_mtime_ns)
+
+        def generate(path, info, track, progress, cancel):
+            self.operations.append(track["index"])
+            if len(self.operations) > 1:
+                raise media.MediaError("The transcription service is unavailable.")
+            return self.library.index_video(info, track | {"kind": "generated"}, [
+                [{"start": 2100, "end": 3700, "text": "The lantern is ready."}],
+            ])
+
+        queue = IndexQueue(self.library, self.index, lambda claim: claim(), generate)
+        self.addCleanup(queue.close)
+        queue.add_folder(self.media, "", False)
+        self.wait_until(lambda: queue.status()["counts"] == {"needs_captions": 1})
+        review, = queue.status()["files"]
+        self.assertEqual(review["source_revision"], f"{fingerprint[0]}:{fingerprint[1]}")
+        self.assertEqual([option["index"] for option in review["tracks"]], [1, 2])
+        self.assertEqual(self.operations, [])
+        self.assertEqual(self.library.search("lantern"), [])
+
+        job = queue.add_video(source, 2, kind="transcription", fingerprint=fingerprint)
+        self.wait_until(lambda: queue.read(job)["state"] == "done")
+        result, = self.library.search("lantern is ready")
+        self.assertEqual((result["start"], result["generated"]), (2100, 1))
+        video, = self.library.listing()
+        self.assertEqual(video["track"]["index"], 2)
+        self.assertEqual(self.library.quote_sources([result["cue_id"]])[0][result["cue_id"]]["audio_track"], 2)
+
+        queue.add_folder(self.media, "", False)
+        self.wait_until(lambda: queue.status()["counts"] == {"skipped": 1})
+        self.assertEqual(self.operations, [2])
+
+        queue.add_video(source, 1, kind="transcription", fingerprint=fingerprint)
+        self.wait_until(lambda: queue.read(job)["state"] == "error")
+        self.assertEqual(self.library.search("lantern is ready"), [result])

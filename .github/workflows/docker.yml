@@ -14,6 +14,7 @@ on:
       - indexing.py
       - media.py
       - movie2gif.py
+      - transcription_client.py
       - tests/**
       - web/**
 
