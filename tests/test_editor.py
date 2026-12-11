@@ -48,6 +48,17 @@ class QuoteEditorTests(unittest.TestCase):
         with self.assertRaisesRegex(media.MediaError, "one video"):
             self.app.quote_parts([[first, self.cue("other video")]], 0, 0)
 
+    def test_scene_padding_only_limits_the_outside_of_grouped_quotes(self):
+        cut = [self.cue("first quote"), self.cue("last quote")]
+        part, = self.app.quote_parts([cut], 900, 900, scene_padding=True)
+        with patch("media.detect_scene_changes", side_effect=[[250, 850, 1070], [3500, 3750, 4325]]) as detect:
+            ranges = media.limit_padding_at_scenes(part["path"], part["picture"], part["padding_bounds"])
+        self.assertEqual(ranges, [(850, 3750)])
+        self.assertEqual([call.args[2:] for call in detect.call_args_list], [(0, 1250), (3350, 4750)])
+
+        part, = self.app.quote_parts([cut], 0, 0, scene_padding=True)
+        self.assertNotIn("padding_bounds", part)
+
     def test_legacy_history_draft_keeps_original_ranges_and_can_mix_with_live_quotes(self):
         library = self.app.library
         alpha = library.listing()[0]

@@ -249,6 +249,7 @@ class ExportHistory:
         return {"title": recipe["title"], "cuts": cuts, "style": recipe["style"], "settings": {
             "format": options["format"], "limit_kb": options["cap"] / 1000 if options["cap"] is not None else None,
             "gif_settings": options["gif_settings"], "aspect": options["aspect"], "remove_bars": options["remove_bars"],
+            "scene_padding": options.get("scene_padding", False),
         }}
 
     def draft_quotes(self, entry_id):

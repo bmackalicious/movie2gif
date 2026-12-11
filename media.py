@@ -452,6 +452,12 @@ def merge_ranges(ranges):
 
 
 def clip_ranges(captions, excluded, before_ms, after_ms, cut_mode, duration_ms):
+    return merge_ranges((left, right) for left, _, _, right in
+                        clip_bounds(captions, excluded, before_ms, after_ms, cut_mode, duration_ms))
+
+
+def clip_bounds(captions, excluded, before_ms, after_ms, cut_mode, duration_ms):
+    """Return padded limits and the selected interval they surround."""
     selected = merge_ranges((cue["start"], cue["end"]) for cue in captions)
     if not selected:
         return []
@@ -471,13 +477,44 @@ def clip_ranges(captions, excluded, before_ms, after_ms, cut_mode, duration_ms):
             right = min(right, max(end, blocker_starts[following]))
         if duration_ms:
             right = min(right, duration_ms)
-        ranges.append((left, right))
-    return merge_ranges(ranges)
+        if left < right:
+            ranges.append((left, min(start, right), min(end, right), right))
+    return ranges
 
 
 def window_input(path, start, end):
     return ["-ss", f"{start / 1000:.6f}", "-t", f"{(end - start) / 1000:.6f}",
             "-protocol_whitelist", "file,crypto,data", "-i", path]
+
+
+def detect_scene_changes(path, picture, start, end, *, cancel=None):
+    values = run("ffmpeg", [
+        "-hide_banner", "-loglevel", "error", "-nostdin", *window_input(path, start, end),
+        "-map", f"0:{picture}", "-an", "-filter_threads", "2",
+        "-vf", "scale=320:180:flags=area,scdet,metadata=mode=print:key=lavfi.scd.time:file=-",
+        "-fps_mode", "passthrough", "-f", "null", "-",
+    ], timeout=60, cancel=cancel)
+    return [start + round(float(value) * 1000)
+            for value in re.findall(r"(?m)^lavfi\.scd\.time=(\S+)", values)]
+
+
+def limit_padding_at_scenes(path, picture, bounds, *, cancel=None):
+    padding = [(left, start) for left, start, _, _ in bounds if left < start]
+    padding += [(end, right) for _, _, end, right in bounds if end < right]
+    # Decode a short lead-in so the detector can compare frames across a cut.
+    windows = merge_ranges((max(0, start - 250), end + 250) for start, end in padding)
+    changes = sorted({change for start, end in windows
+                      for change in detect_scene_changes(path, picture, start, end, cancel=cancel)})
+    ranges = []
+    for left, start, end, right in bounds:
+        previous = bisect_right(changes, start) - 1
+        following = bisect_left(changes, end)
+        if left < start and previous >= 0:
+            left = max(left, changes[previous])
+        if end < right and following < len(changes):
+            right = min(right, changes[following])
+        ranges.append((left, right))
+    return merge_ranges(ranges)
 
 
 def still_frame(path, picture, milliseconds, output, *, cancel=None):

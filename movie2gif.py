@@ -569,10 +569,11 @@ class MovieApp:
         if any(type(seconds) not in (int, float) or not 0 <= seconds < 1e12 for seconds in padding):
             raise media.MediaError("Enter nonnegative numbers of seconds for before and after padding.")
         before_ms, after_ms = (round(seconds * 1000) for seconds in padding)
+        scene_padding = body.get("scene_padding") is True
         if "cuts" in body:
-            parts = self.quote_parts(body["cuts"], before_ms, after_ms)
+            parts = self.quote_parts(body["cuts"], before_ms, after_ms, scene_padding=scene_padding)
         else:
-            parts = [self.timeline_part(body, before_ms, after_ms)]
+            parts = [self.timeline_part(body, before_ms, after_ms, scene_padding=scene_padding)]
         aspect = body.get("aspect", "source")
         if not isinstance(aspect, str) or aspect not in media.ASPECT_RATIOS:
             raise media.MediaError("Choose one of the listed aspect ratios.")
@@ -597,12 +598,12 @@ class MovieApp:
             raise media.MediaError("Choose a font, size from 14 to 72, and caption placement.")
         style = {"font": font, "size": size, "position": position}
         options = {"format": extension, "cap": round(limit * 1000) if limit else None, "preview": preview, "gif_settings": gif,
-                   "aspect": aspect, "remove_bars": remove_bars}
+                   "aspect": aspect, "remove_bars": remove_bars, "scene_padding": scene_padding}
         title = parts[0]["title"] if len({part["path"] for part in parts}) == 1 else parts[0]["title"] + " montage"
         recipe = {"version": 1, "title": title, "parts": parts, "style": style, "options": options}
         return self.start_render(recipe, body.get("confirmed_duration_ms"))
 
-    def timeline_part(self, body, before, after):
+    def timeline_part(self, body, before, after, *, scene_padding=False):
         ids = body.get("captions")
         video_id = body.get("video_id")
         if type(video_id) is not int or not isinstance(ids, list) or not ids or len(ids) > 10000 or any(type(item) is not int for item in ids):
@@ -613,9 +614,9 @@ class MovieApp:
         video, captions, excluded = self.library.selection(
             video_id, sorted(set(ids)), include_neighbors=bool(before or after), revision=body.get("revision"),
         )
-        return self.render_part(video, captions, excluded, before, after, cut_mode)
+        return self.render_part(video, captions, excluded, before, after, cut_mode, scene_padding=scene_padding)
 
-    def quote_parts(self, cuts, before, after):
+    def quote_parts(self, cuts, before, after, *, scene_padding=False):
         if not isinstance(cuts, list) or not 1 <= len(cuts) <= 10000:
             raise media.MediaError("Choose at least one cut to render.")
         chosen = []
@@ -686,19 +687,23 @@ class MovieApp:
                     assert_same_file(path, source)
                     durations[path] = media.probe(path)["duration"]
                 source = source | {"duration": durations[path]}
-            parts.append(self.render_part(source, captions, excluded, before, after, "continuous", original_bounds))
+            parts.append(self.render_part(source, captions, excluded, before, after, "continuous",
+                                          original_bounds, scene_padding=scene_padding))
         return parts
 
     @staticmethod
-    def render_part(source, captions, excluded, before, after, cut_mode, saved_ranges=None):
+    def render_part(source, captions, excluded, before, after, cut_mode, saved_ranges=None, *, scene_padding=False):
         bounds = [{"start": start, "end": end} for start, end in saved_ranges] if saved_ranges else captions
-        ranges = media.clip_ranges(bounds, excluded, before, after, cut_mode, round(source.get("duration", 0) * 1000))
+        padded = media.clip_bounds(bounds, excluded, before, after, cut_mode, round(source.get("duration", 0) * 1000))
+        ranges = media.merge_ranges((left, right) for left, _, _, right in padded)
         if not ranges:
             raise media.MediaError("The selected captions are outside the video.")
-        return {key: source[key] for key in ("path", "title", "size", "modified", "picture", "duration", "stamp", "sha256",
-                                             "audio_track") if source.get(key) is not None} | {
-            "captions": captions, "ranges": ranges,
-        }
+        part = {key: source[key] for key in ("path", "title", "size", "modified", "picture", "duration", "stamp", "sha256",
+                                             "audio_track") if source.get(key) is not None}
+        part.update(captions=captions, ranges=ranges)
+        if scene_padding and any(left < start or end < right for left, start, end, right in padded):
+            part["padding_bounds"] = padded
+        return part
 
     def start_render(self, recipe, confirmed=None, history_id=None):
         options = recipe["options"]
@@ -714,15 +719,34 @@ class MovieApp:
                         raise media.MediaError(f"{part['title']} is unavailable. Relink the original video from History.") from error
                     raise
             assert_same_file(paths[part["path"]], part)
-        duration_ms = sum(end - start for part in original_parts for start, end in part["ranges"])
-        if duration_ms > LONG_CLIP_MS and confirmed != duration_ms:
-            return {"confirm_duration_ms": duration_ms}
+        def confirmation(parts):
+            duration_ms = sum(end - start for part in parts for start, end in part["ranges"])
+            return {"confirm_duration_ms": duration_ms} if duration_ms > LONG_CLIP_MS and confirmed != duration_ms else None
+
+        scan_padding = any("padding_bounds" in part for part in original_parts)
+        if not scan_padding and (notice := confirmation(original_parts)):
+            return notice
 
         group = "preview" if preview else "export"
         folder = self.previews if preview else self.exports
 
         def render(job_id, progress, cancel):
-            signed = recipe if preview else self.history.snapshot_recipe(recipe)
+            effective = recipe
+            if scan_padding:
+                progress("Checking padding for scene changes…")
+                adjusted = []
+                for original in original_parts:
+                    part = original.copy()
+                    if bounds := part.pop("padding_bounds", None):
+                        path = paths[part["path"]]
+                        assert_same_file(path, part)
+                        part["ranges"] = media.limit_padding_at_scenes(path, part["picture"], bounds, cancel=cancel)
+                        assert_same_file(path, part)
+                    adjusted.append(part)
+                if notice := confirmation(adjusted):
+                    return notice
+                effective = recipe | {"parts": adjusted}
+            signed = effective if preview else self.history.snapshot_recipe(effective)
             parts = [part | {"path": paths[original["path"]]} for part, original in zip(signed["parts"], original_parts)]
             for part in parts:
                 assert_same_file(part["path"], part)
@@ -750,11 +774,15 @@ class MovieApp:
                            "thumbnail": thumbnail, "saved_recipe": signed if not preview else None}
 
         def discard(result):
+            if "confirm_duration_ms" in result:
+                return
             (folder / result["filename"]).unlink(missing_ok=True)
             if result.get("thumbnail"):
                 (self.previews / result["thumbnail"]).unlink(missing_ok=True)
 
         def complete(job_id, result):
+            if "confirm_duration_ms" in result:
+                return
             if not preview:
                 entry_id = history_id or job_id
                 self.history.save(entry_id, result["saved_recipe"], result["filename"], result["seconds"], result["thumbnail"])
@@ -762,7 +790,7 @@ class MovieApp:
             result.pop("saved_recipe")
             result.pop("thumbnail")
 
-        key = ("render", history_id, json.dumps(recipe, ensure_ascii=False, sort_keys=True))
+        key = ("render", history_id, confirmed if scan_padding else None, json.dumps(recipe, ensure_ascii=False, sort_keys=True))
         return {"job": self.jobs.start(key, render, discard=discard, complete=complete)}
 
     def begin_relink(self, entry_id, body):

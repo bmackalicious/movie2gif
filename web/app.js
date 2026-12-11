@@ -2,7 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const fields = Object.fromEntries(["search", "font", "size", "position", "padding-before", "padding-after", "remove-bars",
-  "aspect", "export-profile", "limit", "path", "track"].map((id) => [id, $(id)]));
+  "scene-padding", "aspect", "export-profile", "limit", "path", "track"].map((id) => [id, $(id)]));
 const gifInputs = Object.fromEntries(["edge", "fps", "colors", "dither", "loop"].map((key) => [key, $("gif-" + key)]));
 const exportStorageKey = "movie2gif.export-profiles";
 const state = {
@@ -636,19 +636,26 @@ async function cancelRender() {
 
 async function waitForRender(route, body, preview, current = () => true) {
   let request = await api(route, body);
-  while (request.confirm_duration_ms) {
-    if (!await confirmLongClip(request.confirm_duration_ms, preview) || !current()) {
-      message(state.renderStatus, "");
-      return null;
+  for (;;) {
+    if (request.confirm_duration_ms) {
+      if (!await confirmLongClip(request.confirm_duration_ms, preview) || !current()) {
+        message(state.renderStatus, "");
+        return null;
+      }
+      body.confirmed_duration_ms = request.confirm_duration_ms;
+      request = await api(route, body);
+      continue;
     }
-    body.confirmed_duration_ms = request.confirm_duration_ms;
-    request = await api(route, body);
+    state.renderJob = request.job;
+    updateActions();
+    const result = await waitForJob(request.job, (text, percent) => {
+      message(state.renderStatus, Number.isFinite(percent) && percent < 100 ? text + " " + percent + "%" : text);
+    });
+    if (!result?.confirm_duration_ms) return result;
+    state.renderJob = null;
+    updateActions();
+    request = result;
   }
-  state.renderJob = request.job;
-  updateActions();
-  return waitForJob(request.job, (text, percent) => {
-    message(state.renderStatus, Number.isFinite(percent) && percent < 100 ? text + " " + percent + "%" : text);
-  });
 }
 
 function finishRender() {
@@ -686,7 +693,8 @@ async function renderClip(preview) {
       }))),
       font: fields.font.value, size: Number(fields.size.value), position: fields.position.value,
       padding_before: Number(fields["padding-before"].value),
-      padding_after: Number(fields["padding-after"].value), remove_bars: fields["remove-bars"].checked,
+      padding_after: Number(fields["padding-after"].value), scene_padding: fields["scene-padding"].checked,
+      remove_bars: fields["remove-bars"].checked,
       aspect: fields.aspect.value,
       format: format(), profile, limit_kb: profile === "mms" ? Number(fields.limit.value) : null,
       gif_settings: !preview && gif ? readGifSettings() : null, preview,
@@ -820,6 +828,7 @@ async function loadHistoryDraft(entry) {
     fields.position.value = style.position;
     fields["padding-before"].value = 0;
     fields["padding-after"].value = 0;
+    fields["scene-padding"].checked = settings.scene_padding === true;
     fields.aspect.value = settings.aspect;
     fields["remove-bars"].checked = settings.remove_bars;
     document.querySelector(`input[name="format"][value="${settings.format}"]`).checked = true;
@@ -1312,7 +1321,7 @@ $("search-form").addEventListener("submit", (event) => {
 });
 $("prev").addEventListener("click", () => loadTimeline(Math.max(0, state.offset - 100)));
 $("next").addEventListener("click", () => loadTimeline(state.offset + 100));
-for (const id of ["font", "size", "position", "padding-before", "padding-after", "remove-bars", "aspect"]) {
+for (const id of ["font", "size", "position", "padding-before", "padding-after", "scene-padding", "remove-bars", "aspect"]) {
   fields[id].addEventListener("change", changeSelection);
 }
 for (const control of document.querySelectorAll('input[name="format"]')) control.addEventListener("change", updateActions);
