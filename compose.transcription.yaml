@@ -1,4 +1,5 @@
-# Enable with docker compose -f compose.yaml -f compose.transcription.yaml up -d --build.
+# Use with compose.yaml. This file adds transcription to the base stack.
+# docker compose -f compose.yaml -f compose.transcription.yaml up -d --build
 services:
   movie2gif:
     build:

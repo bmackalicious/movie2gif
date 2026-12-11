@@ -43,6 +43,14 @@ The image includes local OCR for supported Latin-script image captions. For othe
 
 To upgrade, replace `compose.yaml` with the copy from the newer [GitHub release](https://github.com/bmackalicious/movie2gif/releases) and rerun the build and startup commands. To build from a local checkout, set `MOVIE2GIF_BUILD_CONTEXT` to `.`.
 
+### Docker with transcription
+
+Use both Compose files from `main`. `compose.yaml` supplies the regular app, permissions helper, published port, media mount, and data volume. `compose.transcription.yaml` adds Whisper and the private network it uses.
+
+    docker compose -f compose.yaml -f compose.transcription.yaml up -d --build
+
+For a Portainer Git stack, enter `compose.yaml` under **Compose path** and add `compose.transcription.yaml` under **Additional paths**. Keep the stack name and existing environment variables, and set `MOVIE2GIF_MODEL_DIR` after provisioning the models. [CPU pilot setup](transcription/README.md#cpu-pilot-with-docker-compose)
+
 ### Windows without Docker
 
 Use Python 3.11 or later on 64-bit Windows. In PowerShell, run these commands from the project folder. Run the setup command once on a new checkout.
@@ -65,7 +73,7 @@ The **Indexing queue** in **Sources** shows progress. It processes one video at 
 1. To index a single video, choose **Add video**, browse to the file, choose a subtitle track, and select **Index captions**. Use **File type** to narrow the list or **Enter a video path** to paste a path. The app reads text captions directly and recognizes supported image captions locally.
 2. In **Search**, look for a phrase across the library. Exact search matches consecutive words within one original caption and ignores capitalization and punctuation. Choose **Try similar matches** when no exact match appears. Click a result to add it and open **Edit**, or use **Add quote** to stay in Search. You can also add quotes from **Browse captions** in Sources.
 3. Move cuts up and down to set the order. Use **Group with previous** on adjacent cuts from the same video to keep the footage between their quotes. Only the chosen captions appear in the clip. Use **Split group** to return to individual cuts or **Clear list** in Search to start fresh.
-4. In **Edit**, change the on-screen caption text and use the reference frames to check the footage. Set **Before** and **After** padding, framing, and caption style, then preview and export. When source shapes differ, **Keep framing** uses the first cut's aspect ratio and adds bars around other cuts as needed. Clips longer than 20 seconds require confirmation and can be cancelled while rendering. MP4 keeps source audio where present. GIFs are silent.
+4. In **Edit**, change the on-screen caption text and use the reference frames to check the footage. Set **Before** and **After** padding, framing, and caption style, then preview and export. Enable **Stop padding at scene changes** under **Footage** to limit the added footage to the nearest detected cut on each side. When source shapes differ, **Keep framing** uses the first cut's aspect ratio and adds bars around other cuts as needed. Clips longer than 20 seconds require confirmation and can be cancelled while rendering. MP4 keeps source audio where present. GIFs are silent.
 5. Choose **Standard** or **MMS** under **Export profile**. MMS works with both formats and starts with a 300 KB file size limit. Adjust the limit as needed. The app checks the final file against the cap.
 6. Open **GIF settings** to adjust the longest edge, frames per second, maximum colors, dithering, and looping. MMS uses your settings as upper limits and may reduce dimensions, frame rate, or colors to meet the cap. The browser remembers your settings separately for each profile. Choose **Reset profile** to restore its defaults.
 
@@ -84,7 +92,5 @@ Normal exports check the saved source path and file metadata. History calculates
 ## Releases and licensing
 
 See the [changelog](CHANGELOG.md) or open **Changelog** in the app for dated, high-level release notes. Use patch releases such as 0.0.2 for fixes and small improvements. Increase the minor or major version when the scope warrants it.
-
-The optional CPU transcription pilot generates searchable captions for videos without subtitles. See the [Compose and Portainer setup](transcription/README.md#cpu-pilot-with-docker-compose).
 
 The app's source code is available under the [MIT License](LICENSE). Setup downloads [FFmpeg](https://ffmpeg.org/legal.html) and [Subtitle Edit](https://github.com/SubtitleEdit/subtitleedit/blob/v5.4.0/LICENSE) separately from their upstream distributions. Those tools retain their own licenses.

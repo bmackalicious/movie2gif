@@ -28,7 +28,7 @@ python3 -m transcription.provision "$MOVIE2GIF_MODEL_DIR"
 docker compose -f compose.yaml -f compose.transcription.yaml up -d --build
 ```
 
-The optional Compose file builds both images from GitHub `main`. To build a local checkout, set `MOVIE2GIF_BUILD_CONTEXT=.` and `MOVIE2GIF_TRANSCRIPTION_BUILD_CONTEXT=./transcription`.
+Compose merges the files in the order shown. `compose.yaml` supplies the app, UID and GID settings, media and data mounts, published port, and permissions helper. `compose.transcription.yaml` adds the inference service and connects it to the app. By default this configuration builds both images from GitHub `main`. To build a local checkout, set `MOVIE2GIF_BUILD_CONTEXT=.` and `MOVIE2GIF_TRANSCRIPTION_BUILD_CONTEXT=./transcription`.
 
 For a Portainer Git stack, use `compose.yaml` and add `compose.transcription.yaml` as an additional Compose file. Set `MOVIE2GIF_MODEL_DIR` to the absolute path provisioned on the Docker host along with your existing stack variables. Use the existing stack name to keep its Movie to GIF data volume.
 
