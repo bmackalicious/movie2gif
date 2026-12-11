@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.15] - 2026-12-11T16:19:01-05:00
+
+- See indexed videos and indexing jobs together in Sources. Filter by Not indexed, Closed captions, or Transcribed, and manage jobs from their source rows.
+- Generate searchable captions for videos without subtitle tracks using the optional CPU transcription service in Docker Compose.
+- Stop before and after padding at detected scene changes when enabled.
+- Use a default caption font size of 72 px for new clips.
+
 ## [0.0.14] - 2026-12-09T18:44:06-05:00
 
 - Clear the quote list from its header and see the cut count with the reference frames in Edit.
