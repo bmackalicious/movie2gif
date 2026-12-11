@@ -64,9 +64,9 @@ The app listens on http://127.0.0.1:8765 by default. Use --port to choose anothe
 
 Choose **Add video**, open the folder you want, and select **Index this folder**. The current file-type filter applies to the batch. Subfolders are included by default.
 
-The **Indexing queue** in **Sources** shows progress. It processes one video at a time and resumes after an app restart. Re-add a folder to pick up new or changed videos. Unchanged videos keep their existing captions. If a track needs review, pick it from the queue. Use **Retry** for a video that could not be read. A running preview or export holds the next indexing job until it finishes.
+The **Sources** list shows indexing progress next to each video. The worker processes one video at a time and resumes after an app restart. Re-add a folder to pick up new or changed videos. Unchanged videos keep their existing captions. Choose a track or use **Retry** on the source row when it needs attention. A running preview or export holds the next indexing job until it finishes.
 
-**Sources** shows each indexed video's path, caption count, duration, and active subtitle track. Search by title, path, or track. Sort by title, file path, caption count, duration, or file size. Choose **Change track** to select another embedded track and queue it for indexing. New search results appear when replacement captions are ready.
+**Sources** lists indexed videos and videos found by a folder scan. Filter by **Not indexed**, **Closed captions**, or **Transcribed**. Search by title, path, or track and sort by title, file path, caption count, duration, or file size. Indexed rows show the active track, caption count, and duration. Choose **Change track** to queue another embedded track. New search results appear when replacement captions are ready.
 
 ## Find and export a clip
 

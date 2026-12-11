@@ -130,20 +130,20 @@ class IndexQueue:
             if item["state"] == "cancelling" and self.active and self.active[0] == file_id:
                 self.active[1].set()
 
-    def status(self):
+    def status(self, *, all_files=False):
         with self.library.connection() as db:
             db.execute("BEGIN")
             counts = dict(db.execute("SELECT state,count(*) FROM index_files GROUP BY state").fetchall())
             files = db.execute("""
-                SELECT id,path,state,message,tracks,percent,request_kind,
+                SELECT id,path,state,message,tracks,percent,request_kind,observed_size AS size,
                     observed_size || ':' || observed_modified AS source_revision FROM index_files
                 WHERE state IN ('running','cancelling','queued','review','needs_captions','error','cancelled')
                 ORDER BY CASE WHEN state IN ('running','cancelling') THEN 0
                     WHEN state='queued' AND request_kind='transcription' THEN 1
                     WHEN state='review' THEN 2 WHEN state='needs_captions' THEN 3
                     WHEN state='error' THEN 4 WHEN state='cancelled' THEN 5 ELSE 6 END,
-                    queued_at LIMIT 50
-            """).fetchall()
+                    queued_at LIMIT ?
+            """, (-1 if all_files else 50,)).fetchall()
             scans = db.execute("""
                 SELECT path,state,message,found FROM index_scans ORDER BY
                     CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, rowid DESC LIMIT 8

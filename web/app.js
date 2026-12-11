@@ -12,7 +12,7 @@ const state = {
   pendingFile: null, importing: false, rendering: false, revision: 0,
   renderJob: null, cancelling: false,
   exportDefaults: null, exportSettings: {},
-  indexingVersion: "0", indexingPoll: null, indexingRequest: 0, queueAttention: "",
+  indexingVersion: "0", indexingPoll: null, indexingRequest: 0, indexFiles: [], sourceRows: new Map(),
   searchQuery: "", similarSearch: false,
   cuts: [], tab: "search",
   historyCursor: null, historyRequest: 0, sourceRequest: 0, relink: null,
@@ -88,49 +88,104 @@ function showSourceFrame() {
 }
 
 function renderLibrary() {
-  const library = $("videos");
-  library.replaceChildren();
   const count = state.videos.length;
+  $("library-count").textContent = count ? count + (count === 1 ? " video" : " videos") : "No videos";
+  if (state.tab !== "sources") return;
+
+  const library = $("videos");
+  const files = new Map(state.videos.map(video => [video.path, { path: video.path, video }]));
+  for (const job of state.indexFiles) {
+    if (files.has(job.path)) files.get(job.path).job = job;
+    else files.set(job.path, { path: job.path, job });
+  }
   const words = $("source-search").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const filter = $("source-filter").value;
   const property = $("source-sort").value;
   const direction = $("source-order").value === "desc" ? -1 : 1;
-  const sources = state.videos.filter(video => {
-    if (!words.length) return true;
-    const fields = [video.title, video.path, trackLabel(video.track)].join(" ").toLocaleLowerCase();
-    return words.every(word => fields.includes(word));
+  const sources = [...files.values()].map(source => {
+    const { video, job, path } = source;
+    return { ...source, title: video?.title || fileName(path).replace(/\.[^.]+$/, "").replaceAll("_", " "),
+      size: video?.size ?? job?.size, duration: video?.duration, caption_count: video?.caption_count ?? 0,
+      category: video ? (video.track.kind === "generated" ? "generated" : "captions") : "unindexed" };
+  }).filter(source => {
+    if (filter !== "all" && filter !== source.category) return false;
+    const label = source.video ? trackLabel(source.video.track) : "";
+    const searchable = [source.title, source.path, label].join(" ").toLocaleLowerCase();
+    return words.every(word => searchable.includes(word));
   }).sort((left, right) => {
     const a = left[property], b = right[property];
-    const order = typeof a === "number" ? a - b : sourceOrder.compare(a, b);
-    return direction * order || sourceOrder.compare(left.title, right.title) || left.id - right.id;
+    if ((a == null) !== (b == null)) return a == null ? 1 : -1;
+    const order = a == null ? 0 : typeof a === "number" ? a - b : sourceOrder.compare(a, b);
+    return direction * order || sourceOrder.compare(left.title, right.title) || sourceOrder.compare(left.path, right.path);
   });
-  $("library-count").textContent = count ? count + (count === 1 ? " video" : " videos") : "No videos";
-  $("sources-count").textContent = words.length ? `${sources.length} of ${count} sources`
-    : count ? count + (count === 1 ? " indexed source" : " indexed sources") : "No indexed sources";
-  if (!count) library.append(create("p", "empty-text", "Add a video to make its captions searchable."));
-  else if (!sources.length) library.append(create("p", "empty-text", "No source files match your search."));
-  for (const video of sources) {
-    const row = create("article", "source-row");
-    const details = create("div", "source-details");
-    const captions = video.caption_count.toLocaleString() + (video.caption_count === 1 ? " caption" : " captions");
-    const unit = video.size < 1e6 ? "kilobyte" : "megabyte";
-    const size = sourceSizes[unit].format(video.size / (unit === "kilobyte" ? 1e3 : 1e6));
+  $("sources-count").textContent = words.length || filter !== "all" ? `${sources.length} of ${files.size} sources`
+    : files.size ? files.size + (files.size === 1 ? " source" : " sources") : "No sources";
+  if (!sources.length) {
+    const note = files.size ? "No source files match these filters." : "Add a video or index a folder to see its sources.";
+    library.replaceChildren(create("p", "empty-text", note));
+    state.sourceRows.clear();
+    return;
+  }
+
+  // Keep rows and track selectors in place while job progress refreshes.
+  const rows = new Map();
+  let anchor = library.firstElementChild;
+  for (const source of sources) {
+    const { video, job, path, size } = source;
+    const key = JSON.stringify([video, job?.id, job?.state, job?.request_kind, job?.tracks,
+      job?.source_revision, size, state.transcription]);
+    const previous = state.sourceRows.get(path);
+    const row = previous?.key === key ? previous.row : renderSourceRow(source, previous?.row.querySelector("select")?.value);
+    if (row === anchor) anchor = anchor.nextElementSibling;
+    else library.insertBefore(row, anchor);
+    if (job) updateSourceJob(row, job);
+    rows.set(path, { key, row });
+  }
+  while (anchor) {
+    const next = anchor.nextElementSibling;
+    anchor.remove();
+    anchor = next;
+  }
+  state.sourceRows = rows;
+}
+
+function fileName(path) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+}
+
+function renderSourceRow(source, selectedTrack) {
+  const { video, job, path, title, size, duration, caption_count } = source;
+  const row = create("article", "source-row");
+  const details = create("div", "source-details");
+  details.append(create("strong", "", title), create("p", "", path));
+  const metadata = [];
+  if (video) {
+    metadata.push(caption_count.toLocaleString() + (caption_count === 1 ? " caption" : " captions"));
+    metadata.push(time(duration * 1000));
+  }
+  if (Number.isFinite(size)) {
+    const unit = size < 1e6 ? "kilobyte" : "megabyte";
+    metadata.push(sourceSizes[unit].format(size / (unit === "kilobyte" ? 1e3 : 1e6)));
+  }
+  if (metadata.length) details.append(create("small", "", metadata.join(" · ")));
+  const actions = create("div", "source-actions");
+  if (video) {
     const generated = video.track.kind === "generated";
-    details.append(create("strong", "", video.title), create("p", "", video.path),
-      create("small", "", [captions, time(video.duration * 1000), size].join(" · ")),
-      create("small", "", (generated ? "" : "Indexed track · ") + trackLabel(video.track)));
-    const actions = create("div", "source-actions");
+    details.append(create("small", "", (generated ? "" : "Indexed track · ") + trackLabel(video.track)));
     const browse = cutButton("Browse captions", () => openVideo(video.id));
-    browse.setAttribute("aria-label", "Browse captions for " + video.title);
+    browse.setAttribute("aria-label", "Browse captions for " + title);
     actions.append(browse);
     if (!generated || state.transcription) {
       const label = generated ? "Transcribe again" : "Change track";
-      const reindex = cutButton(label, () => openTrackDialog(video));
-      reindex.setAttribute("aria-label", label + " for " + video.title);
-      actions.append(reindex);
+      const change = cutButton(label, () => openTrackDialog(video));
+      change.setAttribute("aria-label", label + " for " + title);
+      actions.append(change);
     }
-    row.append(details, actions);
-    library.append(row);
   }
+  if (job) addSourceJob(job, title, details, actions, selectedTrack);
+  row.append(details);
+  if (actions.childElementCount) row.append(actions);
+  return row;
 }
 
 async function openTrackDialog(video) {
@@ -182,7 +237,6 @@ async function reindexSource(event) {
     if (file.tracks.length) await api("/api/import", { path: file.path, track });
     else await queueTranscription(file, track);
     $("source-track-dialog").close();
-    $("index-queue").open = true;
     message("queue-message", (file.tracks.length ? "Queued a new subtitle track for " : "Queued transcription for ") + file.title + ".");
     await refreshQueue();
   } catch (error) {
@@ -967,7 +1021,6 @@ async function indexFolder() {
     });
     $("import-dialog").close();
     selectTab("sources");
-    $("index-queue").open = true;
     await refreshQueue();
   } catch (error) {
     message("browse-status", error.message, true);
@@ -1012,17 +1065,10 @@ function trackOption(track) {
   return new Option(trackLabel(track), track.index);
 }
 
-function queueItem(path, note) {
-  const row = create("div", "queue-item");
-  const name = create("strong", "", path.split(/[\\/]/).filter(Boolean).at(-1) || path);
-  name.title = path;
-  row.append(name, create("small", "", note));
-  return row;
-}
-
-function transcriptionCancel(file) {
+function transcriptionCancel(file, title) {
   const button = create("button", "button secondary", "Cancel transcription");
   button.type = "button";
+  button.setAttribute("aria-label", "Cancel transcription for " + title);
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
@@ -1031,94 +1077,84 @@ function transcriptionCancel(file) {
       await refreshQueue();
     } catch (error) {
       message("queue-message", error.message, true);
+    } finally {
       button.disabled = false;
     }
   });
   return button;
 }
 
-function renderIndexQueue(queue) {
-  const { counts, files, scans } = queue;
-  const details = $("index-queue");
-  details.hidden = !scans.length && !files.length;
-  const waiting = (counts.queued || 0) + (counts.running || 0) + (counts.cancelling || 0);
-  const attention = (counts.review || 0) + (counts.needs_captions || 0) + (counts.error || 0);
-  const scanRunning = scans.some((scan) => ["running", "queued"].includes(scan.state));
-  const summary = [scanRunning ? "Scanning" : "", waiting ? waiting + " pending" : "", attention ? attention + " to review" : ""];
-  $("queue-summary").textContent = ["Indexing queue", ...summary.filter(Boolean)].join(" · ");
-  const visibleScans = scans.filter((scan, index) => index === 0 || scan.state === "error" || ["running", "queued"].includes(scan.state));
-  $("queue-scans").replaceChildren(...visibleScans.map((scan) => queueItem(scan.path, scan.message)));
-  const active = files.find((file) => ["running", "cancelling"].includes(file.state));
-  $("queue-active").replaceChildren();
-  if (active) {
-    const row = queueItem(active.path, active.message);
+function addSourceJob(file, title, details, actions, selectedTrack) {
+  details.append(create("small", "source-job-note"));
+  if (["running", "cancelling"].includes(file.state)) {
     const progress = create("progress");
     progress.max = 100;
-    if (Number.isFinite(active.percent)) progress.value = active.percent;
-    progress.setAttribute("aria-label", active.request_kind === "transcription" ? "Transcription progress" : "Indexing progress");
-    row.append(progress);
-    if (active.request_kind === "transcription" && active.state === "running") row.append(transcriptionCancel(active));
-    $("queue-active").append(row);
+    const kind = file.request_kind === "transcription" ? "Transcription" : "Indexing";
+    progress.setAttribute("aria-label", kind + " progress for " + title);
+    details.append(progress);
   }
-  for (const file of files.filter(item => item.state === "queued" && item.request_kind === "transcription")) {
-    const row = queueItem(file.path, "Waiting to transcribe…");
-    row.append(transcriptionCancel(file));
-    $("queue-active").append(row);
+  if (file.request_kind === "transcription" && ["queued", "running"].includes(file.state)) {
+    actions.append(transcriptionCancel(file, title));
   }
-  const complete = [counts.indexed ? counts.indexed + " indexed" : "", counts.skipped ? counts.skipped + " unchanged" : ""].filter(Boolean);
-  if (complete.length) $("queue-active").append(create("small", "", complete.join(" · ")));
+  if (!["review", "needs_captions", "error", "cancelled"].includes(file.state)) return;
+  const transcribe = file.state === "needs_captions";
+  if (transcribe && !state.transcription) return;
+  const label = transcribe ? "Transcribe" : (file.state === "review" ? "Index track" : "Retry");
+  const retry = create("button", "button secondary", label);
+  retry.type = "button";
+  retry.setAttribute("aria-label", label + " for " + title);
+  let tracks;
+  if (file.state === "review" || transcribe) {
+    tracks = create("select");
+    tracks.setAttribute("aria-label", (transcribe ? "Audio" : "Subtitle") + " track for " + title);
+    if (!transcribe) tracks.append(new Option("Choose a subtitle track", ""));
+    tracks.append(...file.tracks.map(transcribe ? audioTrackOption : trackOption));
+    tracks.value = file.tracks.some(track => String(track.index) === selectedTrack)
+      ? selectedTrack : (transcribe ? defaultAudio(file.tracks) : "");
+    retry.disabled = !tracks.value;
+    tracks.addEventListener("change", () => { retry.disabled = !tracks.value; });
+    actions.append(tracks);
+  }
+  retry.addEventListener("click", async () => {
+    retry.disabled = true;
+    if (tracks) tracks.disabled = true;
+    try {
+      if (transcribe) await queueTranscription(file, Number(tracks.value));
+      else await api("/api/indexing/files/" + file.id + "/retry", tracks ? { track: Number(tracks.value) } : {});
+      message("queue-message", "");
+      await refreshQueue();
+    } catch (error) {
+      message("queue-message", error.message, true);
+    } finally {
+      retry.disabled = tracks ? !tracks.value : false;
+      if (tracks) tracks.disabled = false;
+    }
+  });
+  actions.append(retry);
+}
 
-  const pendingReview = files.filter((file) => ["review", "needs_captions", "error", "cancelled"].includes(file.state));
-  const reviewKey = JSON.stringify(pendingReview);
-  if (state.queueAttention === reviewKey) return;
-  state.queueAttention = reviewKey;
-  const list = $("queue-attention");
-  const choices = new Map([...list.querySelectorAll("select[data-job]")].map((select) => [select.dataset.job, select.value]));
-  list.replaceChildren();
-  for (const file of pendingReview) {
-    const transcribe = file.state === "needs_captions";
-    const canTranscribe = transcribe && state.transcription;
-    const row = queueItem(file.path, transcribe && !canTranscribe ? "No subtitle track. Transcription is unavailable." : file.message);
-    if (transcribe && !canTranscribe) {
-      list.append(row);
-      continue;
-    }
-    const retry = create("button", "button secondary", transcribe ? "Transcribe" : (file.state === "review" ? "Index track" : "Retry"));
-    retry.type = "button";
-    let tracks;
-    if (file.state === "review" || transcribe) {
-      tracks = create("select");
-      tracks.dataset.job = file.id;
-      tracks.setAttribute("aria-label", (transcribe ? "Audio" : "Subtitle") + " track for " + file.path);
-      if (transcribe) {
-        tracks.append(...file.tracks.map(audioTrackOption));
-        const saved = choices.get(file.id);
-        tracks.value = file.tracks.some(track => String(track.index) === saved) ? saved : defaultAudio(file.tracks);
-      } else {
-        tracks.append(new Option("Choose a subtitle track", ""), ...file.tracks.map(trackOption));
-        tracks.value = choices.get(file.id) || "";
-      }
-      retry.disabled = !tracks.value;
-      tracks.addEventListener("change", () => { retry.disabled = !tracks.value; });
-      row.append(tracks);
-    }
-    retry.addEventListener("click", async () => {
-      retry.disabled = true;
-      if (tracks) tracks.disabled = true;
-      try {
-        if (transcribe) await queueTranscription(file, Number(tracks.value));
-        else await api("/api/indexing/files/" + file.id + "/retry", tracks ? { track: Number(tracks.value) } : {});
-        message("queue-message", "");
-        await refreshQueue();
-      } catch (error) {
-        message("queue-message", error.message, true);
-        retry.disabled = false;
-        if (tracks) tracks.disabled = false;
-      }
-    });
-    row.append(retry);
-    list.append(row);
+function updateSourceJob(row, file) {
+  const note = row.querySelector(".source-job-note");
+  const unavailable = file.state === "needs_captions" && !state.transcription;
+  const waiting = file.state === "queued" && file.request_kind === "transcription";
+  const text = unavailable ? "No subtitle track. Transcription is unavailable." : waiting ? "Waiting to transcribe…" : file.message;
+  if (note.textContent !== text) note.textContent = text;
+  const progress = row.querySelector("progress");
+  if (progress) {
+    if (Number.isFinite(file.percent)) progress.value = file.percent;
+    else progress.removeAttribute("value");
   }
+}
+
+function renderSourceActivity(queue) {
+  const { counts, scans } = queue;
+  const waiting = (counts.queued || 0) + (counts.running || 0) + (counts.cancelling || 0);
+  const attention = (counts.review || 0) + (counts.needs_captions || 0) + (counts.error || 0);
+  const summary = [waiting ? waiting + " pending" : "", attention ? attention + " to review" : ""].filter(Boolean);
+  $("source-activity").hidden = !summary.length && !scans.length;
+  $("queue-summary").textContent = summary.join(" · ");
+  const relevant = scans.filter((scan, index) => index === 0 || ["queued", "running", "error"].includes(scan.state));
+  $("queue-scan").textContent = relevant.map(scan => fileName(scan.path) + " · " + scan.message).join("\n");
 }
 
 async function refreshQueue() {
@@ -1126,9 +1162,13 @@ async function refreshQueue() {
   const token = ++state.indexingRequest;
   let delay = 4200;
   try {
-    const queue = await api("/api/indexing");
+    const sourcesOpen = state.tab === "sources";
+    const queue = await api(sourcesOpen ? "/api/indexing?all_files=1" : "/api/indexing");
     if (token !== state.indexingRequest) return;
-    renderIndexQueue(queue);
+    if (sourcesOpen) {
+      state.indexFiles = queue.files;
+      renderSourceActivity(queue);
+    }
     if (queue.counts.queued || queue.counts.running || queue.counts.cancelling
         || queue.scans.some((scan) => ["running", "queued"].includes(scan.state))) {
       delay = 950;
@@ -1138,7 +1178,6 @@ async function refreshQueue() {
       if (token !== state.indexingRequest) return;
       state.indexingVersion = queue.library_version;
       state.videos = videos;
-      renderLibrary();
       const current = state.current && videos.find(video => video.id === state.current.id);
       if (current && current.caption_revision !== state.current.caption_revision) {
         state.current = current;
@@ -1149,8 +1188,9 @@ async function refreshQueue() {
       }
       if (state.searchQuery && state.searchQuery === fields.search.value.trim()) searchLibrary(state.similarSearch);
     }
+    renderLibrary();
   } catch (error) {
-    if (token === state.indexingRequest && $("index-queue").open) message("queue-message", error.message, true);
+    if (token === state.indexingRequest && state.tab === "sources") message("queue-message", error.message, true);
   } finally {
     if (token === state.indexingRequest) state.indexingPoll = setTimeout(refreshQueue, delay);
   }
@@ -1227,7 +1267,6 @@ async function indexVideo(event) {
       await queueTranscription(file, Number(fields.track.value));
       $("import-dialog").close();
       selectTab("sources");
-      $("index-queue").open = true;
       message("queue-message", "Queued transcription for " + file.title + ".");
       await refreshQueue();
       return;
@@ -1272,6 +1311,10 @@ function goToTab(name) {
   if (name === "edit") openQuoteEditor();
   else selectTab(name);
   if (name === "history") loadHistory();
+  if (name === "sources") {
+    renderLibrary();
+    refreshQueue();
+  }
 }
 
 const tabs = [...document.querySelectorAll(".workspace-tabs [role=tab]")];
@@ -1293,6 +1336,7 @@ $("clear-quotes").addEventListener("click", () => {
   message("quote-list-message", "Quote list cleared.");
 });
 $("source-search").addEventListener("input", renderLibrary);
+$("source-filter").addEventListener("change", renderLibrary);
 $("source-sort").addEventListener("change", renderLibrary);
 $("source-order").addEventListener("change", renderLibrary);
 $("join-cuts").addEventListener("click", () => {

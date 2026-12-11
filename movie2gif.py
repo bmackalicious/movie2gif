@@ -904,7 +904,7 @@ class LocalHandler(BaseHTTPRequestHandler):
         elif path == "/api/videos":
             self.json_response(self.app.videos())
         elif path == "/api/indexing":
-            self.json_response(self.app.indexing.status())
+            self.json_response(self.app.indexing.status(all_files=args.get("all_files") == ["1"]))
         elif path == "/api/history":
             before = int(args["before"][0]) if "before" in args else None
             self.json_response(self.app.history.listing(before, args.get("favorites") == ["1"]))

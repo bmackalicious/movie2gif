@@ -34,7 +34,7 @@ For a Portainer Git stack, use `compose.yaml` and add `compose.transcription.yam
 
 The inference service runs as a non-root user on an internal network with no published port. It can read the verified model directory and gets audio windows from Movie to GIF. Keep the computer's model directory readable by UID 10001.
 
-Track transcription progress and use **Cancel transcription** in the Sources queue. An active job stops after its current audio window. Pending jobs resume after the app restarts. New windows wait while a clip render is pending.
+Track transcription progress and use **Cancel transcription** on the video's row in **Sources**. An active job stops after its current audio window. Pending jobs resume after the app restarts. New windows wait while a clip render is pending.
 
 ## Build and run a local smoke test
 

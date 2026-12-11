@@ -186,12 +186,20 @@
       <div id="history-entries" class="history-grid" aria-live="polite"></div>
       <button type="button" class="button secondary" id="history-older" hidden>Load older exports</button>
     </section>
-    <section class="sources-workspace" id="panel-sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
+    <section id="panel-sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
       <section class="sidebar" aria-labelledby="sources-title">
         <div class="panel-heading"><div><h2 id="sources-title">Source files</h2><p id="sources-count" role="status"></p></div></div>
         <div class="source-controls" role="group" aria-label="Filter and sort source files">
           <label class="source-search" for="source-search">Search sources
             <input type="search" id="source-search" placeholder="Title, path, or track" autocomplete="off" aria-controls="videos">
+          </label>
+          <label for="source-filter">Index status
+            <select id="source-filter" aria-controls="videos">
+              <option value="all">All sources</option>
+              <option value="unindexed">Not indexed</option>
+              <option value="captions">Closed captions</option>
+              <option value="generated">Transcribed</option>
+            </select>
           </label>
           <label for="source-sort">Sort by
             <select id="source-sort" aria-controls="videos">
@@ -209,15 +217,13 @@
             </select>
           </label>
         </div>
+        <div id="source-activity" class="source-activity" hidden>
+          <p id="queue-summary"></p>
+          <p id="queue-scan"></p>
+        </div>
+        <p id="queue-message" class="status" role="status"></p>
         <div id="videos" class="source-list"></div>
       </section>
-      <details id="index-queue" class="sidebar index-queue" hidden>
-        <summary id="queue-summary">Indexing queue</summary>
-        <div id="queue-scans" class="queue-scans"></div>
-        <div id="queue-active" class="queue-active"></div>
-        <div id="queue-attention" class="queue-attention"></div>
-        <p id="queue-message" class="status" role="status"></p>
-      </details>
     </section>
   </main>
 

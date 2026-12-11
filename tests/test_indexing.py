@@ -198,3 +198,17 @@ class IndexQueueTests(unittest.TestCase):
         queue.cancel_transcription(job)
         self.wait_until(lambda: queue.read(job)["state"] == "cancelled")
         self.assertEqual(self.library.listing(), [])
+
+    def test_sources_can_show_all_files_awaiting_review(self):
+        queue = IndexQueue(self.library, self.index, lambda claim: claim())
+        self.addCleanup(queue.close)
+        with self.library.connection() as db:
+            db.executemany("""
+                INSERT INTO index_files(id,path,queued_at,state,message,observed_size)
+                VALUES (?,?,?,'error','Could not read video.',?)
+            """, [(str(index), str(self.media / f"video-{index}.mkv"), index, index) for index in range(65)])
+        self.assertEqual(len(queue.status()["files"]), 50)
+        status = queue.status(all_files=True)
+        self.assertEqual(status["counts"], {"error": 65})
+        self.assertEqual(len(status["files"]), 65)
+        self.assertEqual((status["files"][-1]["id"], status["files"][-1]["size"]), ("64", 64))
